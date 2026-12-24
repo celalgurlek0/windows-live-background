@@ -93,7 +93,8 @@ struct Settings {
     UINT width = 2560;
     UINT height = 1600;
     UINT spp = 256;
-    UINT tile = 256;
+    UINT tile = 160;
+    UINT coolMs = 0; // optional per-pass sleep (ms) to keep GPU cool and desktop silky-smooth
     float exposure = 1.0f;
     float bloom = 1.0f;
     bool snow = true;
@@ -103,7 +104,7 @@ struct Settings {
 
 void printUsage() {
     std::fprintf(stderr,
-        "usage: scene_render <scene.hlsl> <out.png> [--size W H] [--spp N] [--tile N]\n"
+        "usage: scene_render <scene.hlsl> <out.png> [--size W H] [--spp N] [--tile N] [--cool MS]\n"
         "                    [--exposure E] [--bloom B] [--no-snow] [--fx] [--preview] [--crop X Y W H]\n");
 }
 
@@ -122,6 +123,8 @@ bool parseArgs(int argc, wchar_t** argv, Settings& s) {
             s.spp = static_cast<UINT>(_wtoi(argv[++i]));
         } else if (a == L"--tile" && i + 1 < argc) {
             s.tile = static_cast<UINT>(_wtoi(argv[++i]));
+        } else if (a == L"--cool" && i + 1 < argc) {
+            s.coolMs = static_cast<UINT>(_wtoi(argv[++i]));
         } else if (a == L"--exposure" && i + 1 < argc) {
             s.exposure = static_cast<float>(_wtof(argv[++i]));
         } else if (a == L"--bloom" && i + 1 < argc) {
@@ -492,9 +495,11 @@ int wmain(int argc, wchar_t** argv) {
     ctx->PSSetShader(ps.Get(), nullptr, 0);
     ctx->PSSetConstantBuffers(0, 1, cbs);
 
-    std::printf("Rendering %ux%u, %u samples per pixel...\n", s.width, s.height, s.spp);
+    std::printf("Rendering %ux%u, %u samples per pixel (tile %u, cool %u ms)...\n",
+                s.width, s.height, s.spp, s.tile, s.coolMs);
+    std::fflush(stdout);
     t0 = Clock::now();
-    const UINT reportEvery = std::max(1u, s.spp / 10u);
+    const UINT reportEvery = std::max(1u, s.spp / 25u);
     for (UINT pass = 0; pass < s.spp; ++pass) {
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -510,6 +515,7 @@ int wmain(int argc, wchar_t** argv) {
             ctx->Unmap(cb.Get(), 0);
         }
 
+        UINT tileIdx = 0;
         for (UINT ty = s.cropY; ty < s.cropY + s.cropH; ty += s.tile) {
             for (UINT tx = s.cropX; tx < s.cropX + s.cropW; tx += s.tile) {
                 const D3D11_RECT rect{
@@ -520,6 +526,11 @@ int wmain(int argc, wchar_t** argv) {
                 ctx->RSSetScissorRects(1, &rect);
                 ctx->Draw(3, 0);
                 ctx->Flush();
+                ++tileIdx;
+                // Yield briefly between small tile batches so Windows DWM stays smooth and GPU stays cool.
+                if (s.coolMs > 0 && (tileIdx % 4u) == 0u) {
+                    Sleep(s.coolMs);
+                }
             }
         }
 
@@ -527,6 +538,9 @@ int wmain(int argc, wchar_t** argv) {
         BOOL done = FALSE;
         while (ctx->GetData(fence.Get(), &done, sizeof(done), 0) != S_OK || !done) {
             Sleep(1);
+        }
+        if (s.coolMs > 0) {
+            Sleep(s.coolMs * 2u);
         }
         if (FAILED(device->GetDeviceRemovedReason())) {
             std::fprintf(stderr, "GPU device was removed (timeout?). Try a smaller --tile, e.g. --tile 128.\n");
@@ -536,8 +550,15 @@ int wmain(int argc, wchar_t** argv) {
         if ((pass + 1) % reportEvery == 0 || pass + 1 == s.spp) {
             const double elapsed = std::chrono::duration<double>(Clock::now() - t0).count();
             const double eta = elapsed / (pass + 1) * (s.spp - pass - 1);
-            std::printf("  %3u%%  %u/%u spp  %.1f s elapsed, ~%.0f s left\n",
-                        (pass + 1) * 100 / s.spp, pass + 1, s.spp, elapsed, eta);
+            const UINT pct = (pass + 1) * 100 / s.spp;
+            const UINT filled = pct / 5u; // 20-char bar
+            char bar[21];
+            for (UINT bi = 0; bi < 20u; ++bi) {
+                bar[bi] = (bi < filled) ? '#' : '-';
+            }
+            bar[20] = '\0';
+            std::printf("  [%s] %3u%%  (%u/%u spp)  %.1f s elapsed, ~%.0f s left\n",
+                        bar, pct, pass + 1, s.spp, elapsed, eta);
             std::fflush(stdout);
         }
     }

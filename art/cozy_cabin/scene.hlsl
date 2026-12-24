@@ -23,7 +23,7 @@ static const float MAT_FLAME = 13.0, MAT_GARLAND = 14.0, MAT_GBULB = 15.0,   MAT
 static const float MAT_VELVET = 17.0, MAT_FUR = 18.0,    MAT_STOCKING = 19.0, MAT_CANDLE = 20.0;
 static const float MAT_CFLAME = 21.0, MAT_NEEDLES = 22.0, MAT_TRUNK = 23.0,  MAT_BULB = 24.0;
 static const float MAT_ORNAMENT = 25.0, MAT_STAR = 26.0, MAT_GIFT = 27.0,    MAT_RUG = 28.0;
-static const float MAT_BASKET = 29.0, MAT_BIRCH = 30.0;
+static const float MAT_BASKET = 29.0, MAT_BIRCH = 30.0, MAT_ICICLE = 31.0;
 
 static bool g_skipFlames = false;  // flames are see-through for shadow rays and after a flame hit
 static const int BULB_CANDIDATES = 8; // bulbs considered per direct-light sample
@@ -155,10 +155,24 @@ float frostAmount(float2 g) // g relative to the window center
     float dy = min(fy, rowH - fy);
     float e = max(min(dx, dy), 0.0);
     float corner = sqrt(max(dx, 0.0) * max(dy, 0.0));
-    float f = saturate(1.0 - e / 0.035) * 0.45 + saturate(1.0 - corner / 0.075) * 0.6;
-    f += saturate(1.0 - yy / 0.30) * 0.35;
-    f *= smoothstep(0.30, 0.70, fbm2(g * 40.0) + 0.25 * f);
-    return saturate(f) * 0.85;
+
+    // Delicate crystalline fern-like frost creeping from pane corners & bottom edge
+    float f = saturate(1.0 - e / 0.042) * 0.48 + saturate(1.0 - corner / 0.095) * 0.68;
+    f += saturate(1.0 - yy / 0.34) * 0.42;
+
+    float2 fernUv = g * 34.0 + float2(fbm2(g * 14.0), fbm2(g * 14.0 + 7.3)) * 1.6;
+    float crystal = fbm2(fernUv) * 0.65 + noise2(g * 110.0) * 0.35;
+    f *= smoothstep(0.28, 0.72, crystal + 0.28 * f);
+
+    // Storytelling physical touch: warmth from the two sill candles melts clear frost-free halos!
+    float2 worldG = g + WIN_C.xy;
+    float2 c1 = float2(CANDLES[3].x, CANDLES[3].y + CANDLES[3].w + 0.04);
+    float2 c2 = float2(CANDLES[4].x, CANDLES[4].y + CANDLES[4].w + 0.04);
+    float melt1 = smoothstep(0.08, 0.24, length((worldG - c1) * float2(1.0, 0.80)));
+    float melt2 = smoothstep(0.08, 0.24, length((worldG - c2) * float2(1.0, 0.80)));
+    f *= min(melt1, melt2);
+
+    return saturate(f) * 0.88;
 }
 
 float glassFactor(float3 P, float3 L, float tmax)
@@ -315,11 +329,12 @@ Surf getSurface(float3 p, float3 n, float mat)
         s.rough = 0.44;
         s.spec = 0.032;
     }
-    else if (id == 7) // snow on the outer sill
+    else if (id == 7) // wind-drifted snow on the outer sill with fine ice sparkle
     {
-        s.albedo = float3(0.86, 0.89, 0.96);
-        s.rough = 1.0;
-        s.spec = 0.02;
+        float spark = smoothstep(0.92, 0.99, noise3(p * 190.0));
+        s.albedo = float3(0.84, 0.88, 0.96) + float3(0.14, 0.14, 0.16) * spark;
+        s.rough = lerp(0.92, 0.18, spark);
+        s.spec = lerp(0.025, 0.14, spark);
     }
     else if (id == 8) // sculpted 3D alpine stone masonry, arch voussoirs, and firebox firebricks
     {
@@ -641,6 +656,16 @@ Surf getSurface(float3 p, float3 n, float mat)
         float marks = smoothstep(0.62, 0.72, noise2(float2(p.x * 8.0 + p.z * 8.0, p.y * 60.0)));
         s.albedo = lerp(float3(0.62, 0.60, 0.55), float3(0.04, 0.035, 0.03), marks);
         s.rough = 0.7;
+    }
+    else if (id == 31) // clear crystalline icicles hanging outside the window lintel
+    {
+        float iceTex = noise3(p * 85.0);
+        s.albedo = float3(0.36, 0.48, 0.68) * (0.85 + 0.30 * iceTex);
+        s.specTint = float3(0.88, 0.94, 1.0);
+        s.spec = 0.22;
+        s.rough = 0.08 + 0.06 * iceTex;
+        // Subtle moonlit internal ice scatter
+        s.emission = float3(0.014, 0.022, 0.042);
     }
     return s;
 }

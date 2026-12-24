@@ -167,15 +167,21 @@ void mapWindow(float3 p, inout float2 res)
     // lining boards around the opening
     float dLining = max(max(-sdBox2(q.xy, inner), sdBox2(q.xy, WIN_H + 0.02)), abs(q.z + 0.135) - 0.165);
 
-    // casing on the room side (deep enough to sit cleanly proud of all sculpted hand-hewn logs)
-    float2 outer = WIN_H + 0.13;
+    // stepped Craftsman alpine window casing (outer flat casing + subtle inner beaded trim lip)
+    float2 outer = WIN_H + 0.135;
     float dCasing = max(max(sdBox2(q.xy, outer), -sdBox2(q.xy, inner)), abs(q.z - 0.062) - 0.062);
+    float dInnerBead = max(max(sdBox2(q.xy, inner + 0.028), -sdBox2(q.xy, inner)), abs(q.z - 0.072) - 0.056);
+    dCasing = min(dCasing, dInnerBead);
     dCasing = max(dCasing, -(q.y + WIN_H.y));
-    dCasing = min(dCasing, sdRoundBox(q - float3(0.0, outer.y + 0.03, 0.078), float3(outer.x + 0.05, 0.03, 0.078), 0.006));
 
-    // stool (the inner sill) and the apron below it
-    float dStool = sdRoundBox(q - float3(0.0, -WIN_H.y - 0.025, 0.0), float3(WIN_H.x + 0.18, 0.025, 0.21), 0.006);
-    float dApron = sdRoundBox(q - float3(0.0, -WIN_H.y - 0.14, 0.062), float3(WIN_H.x + 0.10, 0.09, 0.062), 0.005);
+    // profiled head cornice cap on top of window
+    float dHead = sdRoundBox(q - float3(0.0, outer.y + 0.032, 0.080), float3(outer.x + 0.055, 0.032, 0.080), 0.006);
+    float dHeadCrown = sdRoundBox(q - float3(0.0, outer.y + 0.068, 0.090), float3(outer.x + 0.078, 0.015, 0.090), 0.005);
+    dCasing = min(dCasing, min(dHead, dHeadCrown));
+
+    // stool (inner sill with rounded bullnose) and stepped apron below it
+    float dStool = sdRoundBox(q - float3(0.0, -WIN_H.y - 0.025, 0.01), float3(WIN_H.x + 0.185, 0.025, 0.215), 0.008);
+    float dApron = sdRoundBox(q - float3(0.0, -WIN_H.y - 0.14, 0.062), float3(WIN_H.x + 0.105, 0.09, 0.062), 0.006);
 
     // sash and muntins at the glass: two columns, three rows of panes
     float3 g = q - float3(0.0, 0.0, GLASS_Z);
@@ -183,16 +189,47 @@ void mapWindow(float3 p, inout float2 res)
     float dSash = max(max(sdBox2(g.xy, inner + 0.01), -sdBox2(g.xy, sashIn)), abs(g.z) - 0.028);
     float rowH = sashIn.y * 2.0 / 3.0;
     float dBars = min(abs(g.x) - 0.014, abs(abs(g.y) - rowH * 0.5) - 0.013);
-    dBars = max(max(dBars, sdBox2(g.xy, sashIn + 0.01)), abs(g.z) - 0.02);
+    dBars = max(max(dBars, sdBox2(g.xy, sashIn + 0.01)), abs(g.z) - 0.020);
 
     float dFrame = min(min(dLining, dCasing), min(min(dStool, dApron), min(dSash, dBars)));
     opU(res, dFrame, MAT_FRAME);
 
-    // snow piled on the outer sill against the glass
-    float3 sq = q - float3(0.0, -WIN_H.y, -0.29);
-    float bump = 0.012 * sin(sq.x * 9.0 + 1.3) + 0.008 * sin(sq.x * 23.0);
-    float dSnow = sdEllipsoid(sq, float3(WIN_H.x + 0.05, 0.055 + bump, 0.085));
-    opU(res, dSnow, MAT_SILLSNOW);
+    // small antique brass sash latch on the center muntin bar (catches warm candle glints)
+    float dLatch = sdRoundBox(g - float3(0.0, -rowH * 0.5, 0.028), float3(0.024, 0.009, 0.010), 0.003);
+    opU(res, dLatch, MAT_ORNAMENT + 0.04);
+
+    // sculpted wind-drifted snowbank piled against the bottom outer glass (deeper at corners)
+    float3 sq = q - float3(0.0, -WIN_H.y + 0.012, -0.285);
+    float cornerRise = 0.048 * pow(saturate(abs(sq.x) / max(WIN_H.x, 0.1)), 2.2);
+    float driftWave = 0.018 * (fbm2(float2(sq.x * 4.5 + 1.3, sq.z * 6.0)) - 0.5)
+                    + 0.006 * sin(sq.x * 19.0 + 0.7);
+    float snowH = 0.052 + cornerRise + driftWave;
+    float dSnow = sdEllipsoid(sq - float3(0.0, cornerRise * 0.35, 0.0), float3(WIN_H.x + 0.05, snowH, 0.088));
+    opU(res, dSnow * 0.85, MAT_SILLSNOW);
+
+    // organic clustered 3D icicles hanging outside the top window lintel (longer near corners, clear sky center)
+    float topY = WIN_H.y - 0.072;
+    if (q.y > topY - 0.22 && q.y < topY + 0.04 && abs(q.x) < sashIn.x && abs(q.z + 0.265) < 0.048)
+    {
+        float icPitch = 0.068;
+        float icCell = floor(q.x / icPitch);
+        float icRnd1 = hash11(icCell * 7.31 + 3.1);
+        float icRnd2 = hash11(icCell * 13.7 + 9.7);
+        float cornerBias = pow(saturate(abs(q.x) / max(sashIn.x, 0.1)), 1.35);
+        // Natural sparse clusters concentrated more near the upper corners, leaving center vista open
+        if (icRnd1 > lerp(0.58, 0.22, cornerBias))
+        {
+            float icX = (icCell + 0.22 + 0.56 * icRnd2) * icPitch;
+            float icLen = lerp(0.032, 0.155, icRnd1 * icRnd1) * (0.72 + 0.48 * cornerBias);
+            float ty = saturate((topY - q.y) / max(icLen, 0.01));
+            // Wider flared ice base tapering smoothly to a crisp glassy point with frozen drip rings
+            float icR = lerp(0.0125, 0.0012, pow(ty, 0.65)) * (0.86 + 0.18 * sin(ty * 22.0 + icRnd2 * 10.0));
+            float2 dIc = float2(q.x - icX, q.z + 0.265);
+            float dTip = max(q.y - (topY + 0.016), (topY - icLen) - q.y);
+            float dIcicle = max(length(dIc) - icR, dTip) * 0.78;
+            opU(res, dIcicle, MAT_ICICLE);
+        }
+    }
 }
 
 void mapRug(float3 p, inout float2 res)

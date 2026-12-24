@@ -5,10 +5,13 @@
 //         R = outdoors seen through the glass, G = share of fire/candle light,
 //         B = share of fairy light
 //
-// Snow falls in 3D behind the window using the same camera as the render, the
-// fire and candles flicker (their light on the room too), flames shimmer,
-// sparks rise in the firebox and the tree lights twinkle.
-// The image is scaled to cover the screen (cropped, never stretched).
+// Features:
+//   - 14 true-3D perspective depth layers of winter snowfall outside the glass with
+//     camera-matched depth-of-field bokeh, gusting wind turbulence, and flickering
+//     warm cabin window-light scattering on the nearest flakes.
+//   - Subtle living aurora shimmer & drifting snow-mist in the night sky outside.
+//   - Synchronized fire/candle flicker across the 3D stone fireplace & log walls,
+//     flame shimmer, rising sparks in the firebox, and twinkling Christmas tree lights.
 
 cbuffer FrameConstants : register(b0) {
     float  time;
@@ -26,6 +29,8 @@ SamplerState linearSampler : register(s0);
 static const float3 CAM_POS      = float3(0.10, 1.30, 5.30);
 static const float3 CAM_TARGET   = float3(-0.05, 1.20, 0.0);
 static const float  CAM_VFOV     = 50.0;
+static const float  APERTURE     = 0.026;
+static const float  FOCUS_DIST   = 4.80;
 static const float  EXPOSURE     = 12.0;
 static const float  OUTSIDE_Z    = -0.36;
 static const float  OUTSIDE_MOON = 0.2;
@@ -33,9 +38,9 @@ static const float3 FIRE_BASE    = float3(2.175, 0.27, 0.36);
 static const float  FIREBOX_TOP  = 0.92;   // sparks above this disappear up the chimney
 
 // ---- Effect strengths --------------------------------------------------------
-static const float SNOW_DENSITY  = 0.16;
-static const float SNOW_SIZE     = 0.0075;  // flake radius in meters
-static const float SNOW_SPEED    = 0.55;    // meters per second
+static const float SNOW_DENSITY  = 0.22;
+static const float SNOW_SIZE     = 0.0085;  // base flake radius in meters
+static const float SNOW_SPEED    = 0.56;    // meters per second
 static const float FIRE_FLICKER  = 0.16;    // brightness swing of the fire light
 static const float FLAME_WARP    = 1.0;
 static const int   SPARK_COUNT   = 18;
@@ -122,40 +127,85 @@ float2 projectToImage(Camera c, float3 p, float imageAspect) {
     return float2(q.x / imageAspect + 0.5f, 0.5f - q.y);
 }
 
-// ---- Effects ---------------------------------------------------------------------
-// Snowflakes on planes behind the glass, falling and swaying; returns color + alpha.
-float4 snowfall(float3 rd, float pixelAngle) {
-    float3 acc = 0;
-    float alpha = 0;
-    [loop] for (int k = 0; k < 10; ++k) {
-        float depth = 0.22f * pow(1.38f, float(k));
-        float t = (OUTSIDE_Z - depth - CAM_POS.z) / rd.z;
-        float3 p = CAM_POS + rd * t;
-        float s = 0.065f + 0.03f * depth;
-        float wind = 0.12f * time + 0.06f * sin(time * 0.35f + float(k));
-        float2 sp = (p.xy + float2(wind, SNOW_SPEED * time * (0.85f + 0.03f * float(k)))) / s
-                  + float2(17.0f * float(k), 3.1f * float(k));
-        float2 cell = floor(sp);
-        float2 rnd = hash22(cell + float(k) * 13.7f);
-        if (rnd.x > SNOW_DENSITY) continue;
-        float2 jitter = hash22(cell + 5.3f) - 0.5f;
-        float sway = 0.18f * sin(time * (1.1f + rnd.y) + rnd.y * 40.0f);
-        float2 o = (frac(sp) - 0.5f - jitter * 0.6f - float2(sway, 0.0f)) * s;
-        float r = SNOW_SIZE * lerp(0.6f, 1.3f, rnd.y);
-        float soft = max(r, t * pixelAngle * 1.2f);  // never thinner than a pixel
-        float a = smoothstep(soft, soft * 0.3f, length(o)) * 0.9f * (r * r) / (soft * soft);
-        float3 lit = float3(0.16f, 0.20f, 0.32f) * OUTSIDE_MOON
-                   + float3(1.0f, 0.55f, 0.25f) * 0.08f * exp(-depth * 1.1f);
-        acc += (1.0f - alpha) * a * toDisplay(lit);
-        alpha += (1.0f - alpha) * a;
-    }
-    return float4(acc, alpha);
-}
-
 float fireFlicker(float phase) {
     float t = time + phase;
     float n = 0.55f * noise1(t * 6.3f) + 0.30f * noise1(t * 13.1f + 4.0f) + 0.15f * noise1(t * 27.0f + 9.0f);
     return 1.0f + FIRE_FLICKER * (n - 0.5f) * 2.0f;
+}
+
+// ---- Cinematic 14-Layer 3D Depth-of-Field Snowfall -------------------------------
+// Evaluates 14 perspective planes outside the window glass with camera-matched DOF bokeh,
+// bounded gusting wind turbulence, and warm flickering window-light scatter on near flakes.
+float4 snowfall(float3 rd, float pixelAngle, float cabinWarmFlicker) {
+    float3 acc = 0;
+    float alpha = 0;
+
+    // Bounded smooth gust integral (never drifts or accelerates even after hours of runtime)
+    float gustWave = 0.11f * sin(time * 0.38f) + 0.045f * cos(time * 0.87f);
+    float wrappedT = fmod(time, 3600.0f);
+
+    [loop] for (int k = 0; k < 14; ++k) {
+        float fk = float(k);
+        // Geometric depth progression from 0.14m right outside the glass out to ~24m in the forest
+        float depth = 0.14f * pow(1.42f, fk);
+        float t = (OUTSIDE_Z - depth - CAM_POS.z) / rd.z;
+        if (t <= 0.0f) continue;
+
+        float3 p = CAM_POS + rd * t;
+        float s = 0.068f + 0.032f * depth;
+
+        // Wind blows stronger higher up & in the open; gentle swirl varies per depth layer
+        float layerSpeed = SNOW_SPEED * (0.78f + 0.032f * fk);
+        float layerWind  = 0.16f * wrappedT + gustWave * (0.85f + 0.25f * sin(fk * 1.7f));
+        float2 sp = (p.xy + float2(layerWind, layerSpeed * wrappedT)) / s
+                  + float2(19.3f * fk, 5.7f * fk);
+
+        float2 cell = floor(sp);
+        float2 fracP = frac(sp);
+
+        // True physical camera circle-of-confusion radius at distance t
+        float coc = APERTURE * abs(t - FOCUS_DIST) / max(FOCUS_DIST, 0.5f);
+        float minPixR = t * pixelAngle * 1.15f;
+
+        // Check 2x2 nearest sub-cells so soft bokeh orbs never clip at cell boundaries!
+        float2 stepDir = step(0.5f, fracP) * 2.0f - 1.0f;
+        [unroll] for (int oy = 0; oy <= 1; ++oy) {
+            [unroll] for (int ox = 0; ox <= 1; ++ox) {
+                float2 off = float2(ox * stepDir.x, oy * stepDir.y);
+                float2 cId = cell + off;
+                float2 rnd = hash22(cId + fk * 13.7f);
+                if (rnd.x > SNOW_DENSITY) continue;
+
+                float2 jitter = hash22(cId + 5.3f + fk * 3.1f) - 0.5f;
+                float swayX = 0.20f * sin(time * (1.0f + 1.1f * rnd.y) + rnd.y * 40.0f + fk);
+                float swayY = 0.08f * cos(time * (0.8f + 0.9f * rnd.x) + rnd.x * 30.0f);
+                float2 rel = (fracP - 0.5f - off - jitter * 0.52f - float2(swayX, swayY)) * s;
+                // Slight diagonal wind-streak stretch on swiftly falling snowflakes
+                rel.y *= 0.84f;
+
+                float r = SNOW_SIZE * lerp(0.58f, 1.38f, rnd.y);
+                float softR = max(r + coc * 0.55f, minPixR);
+
+                float dist = length(rel);
+                if (dist >= softR) continue;
+
+                // Energy-conserving bokeh attenuation: larger out-of-focus orbs become softly translucent
+                float areaScale = saturate((r * r) / max(softR * softR, 1e-6f));
+                float a = smoothstep(softR, softR * 0.22f, dist) * (0.38f + 0.54f * sqrt(areaScale));
+
+                // Cool moonlit snow + flickering warm amber cabin light spilling onto the nearest flakes!
+                float nearWindow = exp(-depth * 0.95f) * exp(-dot(p.x + 0.20f, p.x + 0.20f) * 1.4f);
+                float3 moonLit = float3(0.20f, 0.26f, 0.42f) * OUTSIDE_MOON * (0.85f + 0.30f * rnd.y);
+                float3 warmSpill = float3(1.0f, 0.54f, 0.20f) * 0.095f * nearWindow * cabinWarmFlicker;
+                float3 flakeCol = toDisplay(moonLit + warmSpill);
+
+                acc += (1.0f - alpha) * a * flakeCol;
+                alpha += (1.0f - alpha) * a;
+            }
+        }
+        if (alpha > 0.96f) break;
+    }
+    return float4(acc, alpha);
 }
 
 // Glowing sparks drifting up from the logs, hidden once they rise into the chimney.
@@ -189,7 +239,7 @@ float4 PSMain(VSOutput input) : SV_TARGET {
 
     // cover fit around the image center
     float2 uv = input.uv - 0.5f;
-    float pixelsPerUv = resolution.y; // screen pixels per image height
+    float pixelsPerUv = resolution.y;
     if (screenAspect > imageAspect) {
         uv.y *= imageAspect / screenAspect;
         pixelsPerUv = resolution.x / imageAspect;
@@ -215,9 +265,9 @@ float4 PSMain(VSOutput input) : SV_TARGET {
     }
     float3 col = base;
 
-    // fire and candle light flickers on everything it reaches; the phase drifts across
-    // the room so the light seems to move a little
-    col *= 1.0f + fireShare * (fireFlicker(uv.x * 0.9f) - 1.0f);
+    // fire and candle light flickers on everything it reaches
+    float flickerLocal = fireFlicker(uv.x * 0.9f);
+    col *= 1.0f + fireShare * (flickerLocal - 1.0f);
 
     // fairy lights twinkle one by one, the tree glows slowly
     float twinkle = (noise2(uv * float2(75.0f, 60.0f) + time * 0.55f) - 0.5f) * TWINKLE;
@@ -226,11 +276,20 @@ float4 PSMain(VSOutput input) : SV_TARGET {
 
     Camera cam = makeCamera();
 
-    // falling snow seen through the glass
+    // living winter outdoors through the glass: subtle aurora breathing + 14-layer 3D DOF snowfall
     if (outside > 0.002f) {
         float3 rd = imageRay(cam, uv, imageAspect);
+
+        // Whisper-soft living shimmer on the northern aurora high in the upper window panes
+        float skyHeight = smoothstep(0.08f, 0.16f, rd.y / max(-rd.z, 0.1f));
+        if (skyHeight > 0.001f) {
+            float ax = rd.x / max(-rd.z, 0.1f);
+            float shimmer = 0.5f + 0.5f * sin(ax * 14.0f + time * 0.55f + noise2(float2(ax * 6.0f, time * 0.18f)) * 3.0f);
+            col += float3(0.015f, 0.085f, 0.070f) * skyHeight * shimmer * outside * 0.35f;
+        }
+
         float pixelAngle = 2.0f * cam.tanH / pixelsPerUv;
-        float4 snow = snowfall(rd, pixelAngle);
+        float4 snow = snowfall(rd, pixelAngle, flickerLocal);
         col = col * (1.0f - snow.a * outside) + snow.rgb * outside;
     }
 
