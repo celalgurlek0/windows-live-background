@@ -9,6 +9,8 @@ add_executable(desktop_engine
     src/main.cpp
     src/platform/DesktopHost.hpp
     src/platform/DesktopHost.cpp
+    src/platform/TrayIcon.hpp
+    src/platform/TrayIcon.cpp
     src/graphics/Renderer.hpp
     src/graphics/Renderer.cpp
 )
@@ -29,6 +31,8 @@ endif()
 
 target_link_libraries(desktop_engine PRIVATE
     user32
+    gdi32
+    shell32
     d3d11
     dxgi
     d3dcompiler

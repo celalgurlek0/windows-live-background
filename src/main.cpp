@@ -1,11 +1,14 @@
 #include "graphics/Renderer.hpp"
 #include "platform/DesktopHost.hpp"
+#include "platform/TrayIcon.hpp"
 
 #include <windows.h>
 #include <windowsx.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -25,12 +28,37 @@ constexpr std::array<ShaderPreset, 3> kShaderPresets = {{
 }};
 
 struct AppState {
+    HWND hwnd = nullptr;
     graphics::Renderer* renderer = nullptr;
+    platform::DesktopAttachment desktop{};
     std::size_t currentPreset = 0;
     bool isMinimized = false;
-    bool isFullscreen = false;
-    WINDOWPLACEMENT savedPlacement{ sizeof(WINDOWPLACEMENT) };
+    bool isPaused = false;
 };
+
+std::atomic<HWND> g_mainWindow{ nullptr };
+std::atomic<bool> g_shutdownDone{ false };
+
+BOOL WINAPI consoleCtrlHandler(DWORD ctrlType) {
+    switch (ctrlType) {
+        case CTRL_C_EVENT:
+        case CTRL_BREAK_EVENT:
+        case CTRL_CLOSE_EVENT:
+        case CTRL_SHUTDOWN_EVENT: {
+            HWND hwnd = g_mainWindow.load();
+            if (hwnd && IsWindow(hwnd)) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                // Give the main thread a moment to cleanly detach from desktop before exit.
+                for (int i = 0; i < 40 && !g_shutdownDone.load(); ++i) {
+                    Sleep(25);
+                }
+            }
+            return TRUE;
+        }
+        default:
+            return FALSE;
+    }
+}
 
 std::wstring getExecutableDirectory() {
     std::wstring buffer(MAX_PATH, L'\0');
@@ -57,10 +85,12 @@ std::wstring resolveShaderPath(const wchar_t* fileName) {
     return exePath.wstring();
 }
 
-void updateWindowTitle(HWND hwnd, std::size_t presetIndex) {
+void updateWindowTitle(HWND hwnd, const AppState& state) {
     std::wstring title = L"Desktop Engine — ";
-    title += kShaderPresets[presetIndex].displayName;
-    title += L"  [1-3: Efekt | Space: Sonraki | R: Yenile | F11: Tam Ekran | ESC: Çıkış]";
+    title += kShaderPresets[state.currentPreset].displayName;
+    if (state.isPaused) {
+        title += L" (Duraklatıldı)";
+    }
     SetWindowTextW(hwnd, title.c_str());
 }
 
@@ -72,7 +102,7 @@ bool applyShaderPreset(HWND hwnd, AppState& state, std::size_t presetIndex) {
     const std::wstring path = resolveShaderPath(kShaderPresets[presetIndex].fileName);
     if (state.renderer->loadShader(path)) {
         state.currentPreset = presetIndex;
-        updateWindowTitle(hwnd, presetIndex);
+        updateWindowTitle(hwnd, state);
         std::wcout << L"[Shader] Loaded: " << kShaderPresets[presetIndex].displayName
                    << L" (" << path << L")\n";
         return true;
@@ -81,38 +111,39 @@ bool applyShaderPreset(HWND hwnd, AppState& state, std::size_t presetIndex) {
     return false;
 }
 
-void toggleFullscreen(HWND hwnd, AppState& state) {
-    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-
-    if (!state.isFullscreen) {
-        MONITORINFO mi{ sizeof(MONITORINFO) };
-        if (GetWindowPlacement(hwnd, &state.savedPlacement) &&
-            GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
-            SetWindowPos(
+void toggleDesktopMode(HWND hwnd, AppState& state) {
+    if (!state.desktop.attached) {
+        if (platform::attachToDesktop(reinterpret_cast<std::uintptr_t>(hwnd), state.desktop)) {
+            state.isMinimized = false;
+            // Re-bind the D3D11 swap chain cleanly to the newly parented/layered desktop surface.
+            if (state.renderer) {
+                if (state.renderer->initialize(hwnd)) {
+                    applyShaderPreset(hwnd, state, state.currentPreset);
+                } else if (state.desktop.targetWidth > 0 && state.desktop.targetHeight > 0) {
+                    state.renderer->resize(
+                        static_cast<UINT>(state.desktop.targetWidth),
+                        static_cast<UINT>(state.desktop.targetHeight)
+                    );
+                }
+            }
+        } else {
+            MessageBoxW(
                 hwnd,
-                HWND_TOP,
-                mi.rcMonitor.left,
-                mi.rcMonitor.top,
-                mi.rcMonitor.right - mi.rcMonitor.left,
-                mi.rcMonitor.bottom - mi.rcMonitor.top,
-                SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+                L"Masaüstü duvar kağıdı katmanı doğrulanamadı; güvenli modda pencere olarak devam ediliyor.",
+                L"Desktop Engine",
+                MB_OK | MB_ICONWARNING
             );
-            state.isFullscreen = true;
         }
     } else {
-        SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
-        SetWindowPlacement(hwnd, &state.savedPlacement);
-        SetWindowPos(
-            hwnd,
-            nullptr,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+        platform::detachFromDesktop(
+            reinterpret_cast<std::uintptr_t>(hwnd),
+            state.desktop,
+            true
         );
-        state.isFullscreen = false;
+        if (state.renderer && state.renderer->initialize(hwnd)) {
+            applyShaderPreset(hwnd, state, state.currentPreset);
+        }
+        updateWindowTitle(hwnd, state);
     }
 }
 
@@ -135,7 +166,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 
         case WM_SIZE: {
             if (state && state->renderer) {
-                state->isMinimized = (wParam == SIZE_MINIMIZED);
+                state->isMinimized = (!state->desktop.attached && wParam == SIZE_MINIMIZED);
                 if (!state->isMinimized) {
                     const UINT width = LOWORD(lParam);
                     const UINT height = HIWORD(lParam);
@@ -146,7 +177,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
         }
 
         case WM_MOUSEMOVE: {
-            if (state && state->renderer) {
+            if (state && state->renderer && !state->desktop.attached) {
                 RECT rect{};
                 GetClientRect(hwnd, &rect);
                 const float width = static_cast<float>(rect.right - rect.left);
@@ -160,35 +191,16 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
 
-        case WM_KEYDOWN: {
-            if (state) {
-                switch (wParam) {
-                    case '1':
-                        applyShaderPreset(hwnd, *state, 0);
-                        return 0;
-                    case '2':
-                        applyShaderPreset(hwnd, *state, 1);
-                        return 0;
-                    case '3':
-                        applyShaderPreset(hwnd, *state, 2);
-                        return 0;
-                    case VK_SPACE:
-                        applyShaderPreset(hwnd, *state, (state->currentPreset + 1) % kShaderPresets.size());
-                        return 0;
-                    case 'R':
-                        applyShaderPreset(hwnd, *state, state->currentPreset);
-                        return 0;
-                    case VK_F11:
-                        toggleFullscreen(hwnd, *state);
-                        return 0;
-                    case VK_ESCAPE:
-                        DestroyWindow(hwnd);
-                        return 0;
-                    default:
-                        break;
-                }
+        case WM_CLOSE: {
+            if (state && state->desktop.attached) {
+                platform::detachFromDesktop(
+                    reinterpret_cast<std::uintptr_t>(hwnd),
+                    state->desktop,
+                    false
+                );
             }
-            break;
+            DestroyWindow(hwnd);
+            return 0;
         }
 
         case WM_PAINT: {
@@ -211,7 +223,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 
 } // namespace
 
-int main() {
+int main(int argc, char* argv[]) {
+    bool startOnDesktop = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--desktop") == 0) {
+            startOnDesktop = true;
+        }
+    }
+
     platform::setProcDpi();
     const auto info = platform::probeDesktopLayers();
 
@@ -223,15 +242,17 @@ int main() {
     };
 
     std::cout << "=== Desktop Layer Probe ===\n";
-    std::cout << "Monitor Resolution: "
-              << info.screenWidth << "x" << info.screenHeight << "\n\n";
+    std::cout << "Primary Monitor   : " << info.screenWidth << "x" << info.screenHeight << '\n';
+    std::cout << "Virtual Desktop   : " << info.virtualWidth << "x" << info.virtualHeight
+              << " (origin " << info.virtualX << ", " << info.virtualY << ")\n";
+    std::cout << "Detected Layout   : " << platform::desktopLayoutName(info.layout) << "\n\n";
 
     printHex("Progman", info.progman);
     printHex("SHELLDLL_DefView", info.defView);
     printHex("DefView Parent", info.defViewParent);
     printHex("Sibling WorkerW", info.siblingWorkerW);
     printHex("Child WorkerW", info.childWorkerW);
-    std::cout << '\n';
+    std::cout << "\n[Bilgi] Sag alttaki ^ Sistem Tepsisi (Tray) ikonundan masaustune uygulayabilir ve yonetebilirsin.\n\n";
 
     HINSTANCE hInstance = GetModuleHandleW(nullptr);
 
@@ -271,6 +292,10 @@ int main() {
         return 1;
     }
 
+    appState.hwnd = hwnd;
+    g_mainWindow.store(hwnd);
+    SetConsoleCtrlHandler(consoleCtrlHandler, TRUE);
+
     if (!renderer.initialize(hwnd)) {
         MessageBoxW(
             hwnd,
@@ -291,12 +316,53 @@ int main() {
         );
     }
 
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
+    platform::TrayIcon trayIcon;
+    trayIcon.create(
+        [&](platform::TrayCommand cmd) {
+            switch (cmd) {
+                case platform::TrayCommand::ToggleDesktop:
+                    toggleDesktopMode(hwnd, appState);
+                    break;
+                case platform::TrayCommand::TogglePause:
+                    appState.isPaused = !appState.isPaused;
+                    updateWindowTitle(hwnd, appState);
+                    break;
+                case platform::TrayCommand::SelectPreset0:
+                    applyShaderPreset(hwnd, appState, 0);
+                    break;
+                case platform::TrayCommand::SelectPreset1:
+                    applyShaderPreset(hwnd, appState, 1);
+                    break;
+                case platform::TrayCommand::SelectPreset2:
+                    applyShaderPreset(hwnd, appState, 2);
+                    break;
+                case platform::TrayCommand::ReloadShader:
+                    applyShaderPreset(hwnd, appState, appState.currentPreset);
+                    break;
+                case platform::TrayCommand::Exit:
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    break;
+            }
+        },
+        [&]() -> platform::TrayMenuState {
+            return {
+                appState.desktop.attached,
+                appState.isPaused,
+                appState.currentPreset
+            };
+        }
+    );
+
+    if (startOnDesktop) {
+        toggleDesktopMode(hwnd, appState);
+    } else {
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+    }
 
     using Clock = std::chrono::steady_clock;
-    const auto startTime = Clock::now();
-    auto lastFrameTime = startTime;
+    auto lastFrameTime = Clock::now();
+    float elapsedSeconds = 0.0f;
 
     MSG msg{};
     bool running = true;
@@ -315,20 +381,43 @@ int main() {
             break;
         }
 
-        if (appState.isMinimized) {
-            Sleep(16);
+        if (appState.isMinimized || appState.isPaused) {
+            Sleep(33);
             lastFrameTime = Clock::now();
             continue;
         }
 
+        if (appState.desktop.attached && appState.desktop.targetWidth > 0 && appState.desktop.targetHeight > 0) {
+            POINT pt{};
+            if (GetCursorPos(&pt)) {
+                const float nx = static_cast<float>(pt.x - appState.desktop.virtualX)
+                               / static_cast<float>(appState.desktop.targetWidth);
+                const float ny = 1.0f - (static_cast<float>(pt.y - appState.desktop.virtualY)
+                                       / static_cast<float>(appState.desktop.targetHeight));
+                renderer.setMousePosition(nx, ny);
+            }
+        }
+
         const auto now = Clock::now();
-        const float elapsed = std::chrono::duration<float>(now - startTime).count();
         const float dt = std::chrono::duration<float>(now - lastFrameTime).count();
         lastFrameTime = now;
+        elapsedSeconds += dt;
 
-        renderer.render(elapsed, dt);
+        renderer.render(elapsedSeconds, dt);
     }
 
+    if (appState.desktop.attached) {
+        platform::detachFromDesktop(
+            reinterpret_cast<std::uintptr_t>(hwnd),
+            appState.desktop,
+            false
+        );
+    }
+
+    trayIcon.destroy();
     renderer.shutdown();
+    g_mainWindow.store(nullptr);
+    g_shutdownDone.store(true);
+
     return static_cast<int>(msg.wParam);
 }
