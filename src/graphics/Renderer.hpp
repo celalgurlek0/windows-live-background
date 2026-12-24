@@ -18,6 +18,10 @@ public:
 
     bool initialize(HWND windowHandle);
     bool loadShader(const std::wstring& shaderPath);
+    // Optional images, bound to the pixel shader as t0, t1, ... with a trilinear sampler at s0.
+    static constexpr UINT kImageSlots = 2;
+    bool loadImage(const std::wstring& imagePath, UINT slot = 0);
+    void clearImage();
     void resize(UINT width, UINT height);
     void setMousePosition(float normX, float normY);
     void render(float elapsedSeconds, float deltaSeconds);
@@ -34,6 +38,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constantBuffer;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> imageViews[kImageSlots];
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> imageSampler;
 
     UINT viewportWidth = 1;
     UINT viewportHeight = 1;

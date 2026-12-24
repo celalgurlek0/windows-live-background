@@ -37,6 +37,8 @@ target_link_libraries(desktop_engine PRIVATE
     d3d11
     dxgi
     d3dcompiler
+    windowscodecs
+    ole32
 )
 
 add_custom_command(TARGET desktop_engine POST_BUILD
@@ -44,4 +46,20 @@ add_custom_command(TARGET desktop_engine POST_BUILD
         "${CMAKE_SOURCE_DIR}/shaders"
         "$<TARGET_FILE_DIR:desktop_engine>/shaders"
     COMMENT "Copying HLSL shaders to output directory"
+)
+
+# Offline renderer for the procedural wallpaper art in art/ (path traced stills).
+add_executable(scene_render tools/scene_render/scene_render.cpp)
+target_compile_definitions(scene_render PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+if(MSVC)
+    target_compile_options(scene_render PRIVATE /utf-8 /W4)
+endif()
+target_link_libraries(scene_render PRIVATE d3d11 dxgi d3dcompiler windowscodecs ole32)
+
+# Background images used by image presets (e.g. assets/cozy_cabin.png).
+add_custom_command(TARGET desktop_engine POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_SOURCE_DIR}/assets"
+        "$<TARGET_FILE_DIR:desktop_engine>/assets"
+    COMMENT "Copying image assets to output directory"
 )

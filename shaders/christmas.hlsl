@@ -1,9 +1,16 @@
+// =============================================================================
+//  Noel Gecesi - cinematic winter night (live wallpaper)
+//  Layers (back to front): sky, aurora, moon, far mountains, misty forest rows,
+//  snowfield with cabin + decorated spruce, foreground drift, framing pines,
+//  falling snow, tone mapping.
+// =============================================================================
+
 cbuffer FrameConstants : register(b0) {
     float  time;
     float  deltaTime;
     float2 resolution;
     float2 mouse;
-    float2 textureSize;
+    float2 padding;
 };
 
 struct VSOutput {
@@ -19,6 +26,19 @@ VSOutput VSMain(uint vertexId : SV_VertexID) {
     return output;
 }
 
+static const float TAU = 6.28318531f;
+
+static const float3 HORIZON      = float3(0.075f, 0.110f, 0.180f);
+static const float3 MIST         = float3(0.090f, 0.120f, 0.185f);
+static const float3 MOON_GLOW    = float3(0.420f, 0.520f, 0.720f);
+static const float3 SNOW_LIT     = float3(0.260f, 0.350f, 0.540f);
+static const float3 SNOW_SHADE   = float3(0.060f, 0.095f, 0.185f);
+static const float3 WARM         = float3(1.000f, 0.480f, 0.140f);
+static const float3 WINDOW_LIGHT = float3(1.400f, 0.620f, 0.180f);
+
+// -----------------------------------------------------------------------------
+// Hash / noise
+// -----------------------------------------------------------------------------
 float hash11(float p) {
     p = frac(p * 0.1031f);
     p *= p + 33.33f;
@@ -27,9 +47,9 @@ float hash11(float p) {
 }
 
 float hash21(float2 p) {
-    p = frac(p * float2(127.1f, 311.7f));
-    p += dot(p, p + 34.53f);
-    return frac(p.x * p.y);
+    float3 p3 = frac(float3(p.xyx) * 0.1031f);
+    p3 += dot(p3, p3.yzx + 33.33f);
+    return frac((p3.x + p3.y) * p3.z);
 }
 
 float2 hash22(float2 p) {
@@ -38,534 +58,735 @@ float2 hash22(float2 p) {
     return frac((p3.xx + p3.yz) * p3.zy);
 }
 
-float noise2D(float2 p) {
+float noise1(float x) {
+    float i = floor(x);
+    float f = frac(x);
+    float u = f * f * (3.0f - 2.0f * f);
+    return lerp(hash11(i), hash11(i + 1.0f), u);
+}
+
+float noise2(float2 p) {
     float2 i = floor(p);
     float2 f = frac(p);
     float2 u = f * f * (3.0f - 2.0f * f);
-
     float a = hash21(i);
     float b = hash21(i + float2(1.0f, 0.0f));
     float c = hash21(i + float2(0.0f, 1.0f));
     float d = hash21(i + float2(1.0f, 1.0f));
-
     return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
 }
 
-float fbm(float2 p) {
-    float sum = 0.0f;
-    float amp = 0.5f;
-    float2x2 rot = float2x2(0.80f, -0.60f, 0.60f, 0.80f);
+float fbm3(float2 p) {
+    float s = 0.0f;
+    float a = 0.5f;
     [unroll]
-    for (int i = 0; i < 4; ++i) {
-        sum += amp * noise2D(p);
-        p = mul(rot, p) * 2.04f + float2(13.1f, 27.7f);
-        amp *= 0.5f;
+    for (int i = 0; i < 3; ++i) {
+        s += a * noise2(p);
+        p = p * 2.03f + float2(17.1f, 9.3f);
+        a *= 0.5f;
     }
-    return sum;
+    return s / 0.875f;
 }
 
-float sdSegment(float2 p, float2 a, float2 b) {
-    float2 pa = p - a;
-    float2 ba = b - a;
-    float h = saturate(dot(pa, ba) / max(dot(ba, ba), 0.00001f));
-    return length(pa - ba * h);
+float ridged(float n) {
+    float r = 1.0f - abs(n * 2.0f - 1.0f);
+    return r * r;
 }
 
+// -----------------------------------------------------------------------------
+// Shape helpers
+// -----------------------------------------------------------------------------
 float sdBox(float2 p, float2 b) {
     float2 d = abs(p) - b;
     return length(max(d, 0.0f)) + min(max(d.x, d.y), 0.0f);
 }
 
-// Signed distance to a lush layered pine tree (base at y = 0, height = h, half-width = w)
-float pineTreeMask(float2 p, float h, float w, float sway) {
-    if (p.y < -0.02f || p.y > h + 0.04f) {
+float sdSegment(float2 p, float2 a, float2 b) {
+    float2 pa = p - a;
+    float2 ba = b - a;
+    float h = saturate(dot(pa, ba) / dot(ba, ba));
+    return length(pa - ba * h);
+}
+
+// Signed distance to the left of the directed edge a->b (positive inside a CCW polygon).
+float edgeDist(float2 p, float2 a, float2 b) {
+    float2 e = b - a;
+    return (e.x * (p.y - a.y) - e.y * (p.x - a.x)) / length(e);
+}
+
+float quadMask(float2 p, float2 a, float2 b, float2 c, float2 d, float aa) {
+    float s = min(min(edgeDist(p, a, b), edgeDist(p, b, c)), min(edgeDist(p, c, d), edgeDist(p, d, a)));
+    return smoothstep(-aa, aa, s);
+}
+
+float triMask(float2 p, float2 a, float2 b, float2 c, float aa) {
+    float s = min(edgeDist(p, a, b), min(edgeDist(p, b, c), edgeDist(p, c, a)));
+    return smoothstep(-aa, aa, s);
+}
+
+// Five-pointed star SDF (Inigo Quilez).
+float sdStar5(float2 p, float r, float rf) {
+    const float2 k1 = float2(0.809016994f, -0.587785252f);
+    const float2 k2 = float2(-k1.x, k1.y);
+    p.x = abs(p.x);
+    p -= 2.0f * max(dot(k1, p), 0.0f) * k1;
+    p -= 2.0f * max(dot(k2, p), 0.0f) * k2;
+    p.x = abs(p.x);
+    p.y -= r;
+    float2 ba = rf * float2(-k1.y, k1.x) - float2(0.0f, 1.0f);
+    float h = clamp(dot(p, ba) / dot(ba, ba), 0.0f, r);
+    return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
+}
+
+// -----------------------------------------------------------------------------
+// Spruce silhouette with drooping, snow-laden boughs.
+// q = local coords (trunk base at origin), h = height, w = half width at base.
+// Returns coverage; snow = amount of snow resting on the boughs at this point.
+// -----------------------------------------------------------------------------
+float spruce(float2 q, float h, float w, float seed, float aa, out float snow) {
+    snow = 0.0f;
+    if (q.y < -aa || q.y > h + aa || abs(q.x) > w * 1.3f) {
         return 0.0f;
     }
 
-    float normY = saturate(p.y / max(h, 0.001f));
-    float windBend = sway * normY * normY;
-    float px = p.x - windBend;
+    float t = saturate(q.y / h);
+    float tiers = 10.0f + floor(seed * 5.0f);
+    float env = w * pow(saturate(1.0f - t), 1.05f);
+    float ax = abs(q.x);
+    float rel = saturate(ax / max(env, 1e-4f));
 
-    // Trunk at bottom
-    float trunk = step(abs(px), w * 0.14f) * step(0.0f, p.y) * step(p.y, h * 0.18f);
+    // Outer parts of each bough hang lower than where it leaves the trunk.
+    float tt = t * tiers + seed * 3.7f + rel * rel * 0.60f;
+    float f = frac(tt);
+    float tierRnd = hash11(floor(tt) * 1.37f + seed * 17.0f);
 
-    // 5 overlapping bough tiers
-    float tiers = 0.0f;
+    float width = env * lerp(1.0f, 0.50f, pow(f, 0.7f)) * lerp(0.86f, 1.10f, tierRnd);
+    float side = (q.x >= 0.0f) ? 1.0f : 0.0f;
+    float n = noise2(float2(tt * 3.0f, side * 13.0f + seed * 31.0f));
+    float n2 = noise2(float2(t * 150.0f, side * 7.0f + seed * 11.0f));
+    width *= 0.82f + 0.26f * n + 0.20f * (n2 - 0.5f);
+
+    float trunkZone = step(t, 0.05f);
+    width = lerp(width, w * 0.045f, trunkZone);
+
+    float cov = smoothstep(aa, -aa, ax - width) * smoothstep(-aa, aa, q.y);
+
+    // Snow sits on the lower, outer part of each bough, in clumps.
+    float clump = noise2(float2(q.x / w * 9.0f, tt * 2.0f + seed * 5.0f));
+    snow = smoothstep(0.42f, 0.08f, f) * smoothstep(0.25f, 0.75f, rel)
+         * smoothstep(0.30f, 0.60f, clump * 0.75f + n2 * 0.45f) * (1.0f - trunkZone);
+    return cov;
+}
+
+float hillLine(float x, float4 k, float base) {
+    return base + k.x * sin(x * k.y + k.z) + k.w * sin(x * k.y * 2.37f + k.z * 1.7f + 1.3f);
+}
+
+// A row of spruces along a hill line (domain repetition, 3 cells per pixel).
+float forestRow(float2 p, float spacing, float hMin, float hMax, float wRatio,
+                float base, float4 hill, float seed, float aa, out float snowOut) {
+    snowOut = 0.0f;
+    float amp = abs(hill.x) + abs(hill.w);
+    if (p.y > base + amp + hMax + aa || p.y < base - amp - 0.01f) {
+        return 0.0f;
+    }
+
+    float cell = floor(p.x / spacing);
+    float cov = 0.0f;
     [unroll]
-    for (int i = 0; i < 5; ++i) {
+    for (int k = -1; k <= 1; ++k) {
+        float c = cell + (float)k;
+        float r1 = hash11(c * 1.731f + seed);
+        float r2 = hash11(c * 7.113f + seed * 3.1f);
+        float tx = (c + 0.5f + (r1 - 0.5f) * 0.8f) * spacing;
+        float th = lerp(hMin, hMax, r2 * r2);
+        float ty = hillLine(tx, hill, base) - th * 0.04f;
+        float s;
+        float m = spruce(p - float2(tx, ty), th, th * wRatio, r1, aa, s);
+        snowOut = lerp(snowOut, s, m);
+        cov = max(cov, m);
+    }
+    return cov;
+}
+
+// -----------------------------------------------------------------------------
+// Sky pieces
+// -----------------------------------------------------------------------------
+float3 skyGradient(float2 sp, float md) {
+    float h = saturate((sp.y - 0.30f) / 0.70f);
+    float3 mid    = float3(0.026f, 0.050f, 0.105f);
+    float3 zenith = float3(0.007f, 0.014f, 0.038f);
+    float3 c = lerp(HORIZON, mid, smoothstep(0.0f, 0.40f, h));
+    c = lerp(c, zenith, smoothstep(0.30f, 1.0f, h));
+    c += MOON_GLOW * (exp(-md * 2.6f) * 0.10f + exp(-md * 8.0f) * 0.12f);
+    return c;
+}
+
+float starField(float2 p, float scale, float density, float sizePx, float px) {
+    float2 g = p * scale;
+    float2 id = floor(g);
+    float r = hash21(id + 71.3f);
+    if (r > density) {
+        return 0.0f;
+    }
+    float2 o = (hash22(id) - 0.5f) * 0.7f;
+    float2 f = frac(g) - 0.5f - o;
+    float sigma = sizePx * px * scale;
+    float d2 = dot(f, f) / (sigma * sigma);
+    float h = hash11(r * 91.7f);
+    float tw = 0.62f + 0.38f * sin(time * (0.6f + 2.4f * h) + h * 113.0f);
+    float mag = h * h * h;
+    return exp(-d2) * tw * (0.20f + 1.80f * mag);
+}
+
+float3 aurora(float2 p) {
+    float t = time * 0.035f;
+    float x = p.x;
+    float base = 0.64f + 0.07f * noise1(x * 1.2f + t * 2.0f) + 0.035f * sin(x * 2.3f + t * 3.0f);
+    float dy = p.y - base;
+    float bottom = smoothstep(-0.012f, 0.025f, dy);
+    float up = exp(-max(dy, 0.0f) * 6.5f);
+    float rays = noise1(x * 32.0f + noise1(x * 3.0f + t * 4.0f) * 5.0f + t * 7.0f);
+    rays = 0.35f + 0.65f * rays * rays;
+    float patchy = smoothstep(0.30f, 0.85f, noise1(x * 0.85f - t * 1.4f + 4.0f));
+    float a = bottom * up * rays * patchy;
+    float3 c = lerp(float3(0.08f, 0.80f, 0.50f), float3(0.32f, 0.22f, 0.80f), saturate(dy * 3.5f));
+    return c * a * 0.34f;
+}
+
+float snowfall(float2 p, float scale, float fallSpeed, float driftSpeed, float radiusPx,
+               float density, float seed, float px) {
+    float2 g = p * scale;
+    // Wrapped scroll + periodic hash keeps long sessions seamless and precise.
+    g.y += fmod(time * fallSpeed, 256.0f);
+    g.x += fmod(time * driftSpeed, 256.0f) + sin(time * 0.31f + seed) * 0.8f;
+    float2 id = floor(g);
+    float2 wid = id - 256.0f * floor(id / 256.0f);
+    float r = hash21(wid + seed);
+    if (r > density) {
+        return 0.0f;
+    }
+    float2 rnd = hash22(wid + seed * 1.7f);
+    float2 o = (rnd - 0.5f) * 0.55f;
+    o.x += sin(time * (0.8f + rnd.x) + rnd.y * TAU) * 0.12f;
+    float2 f = frac(g) - 0.5f - o;
+    float rad = radiusPx * px * scale * lerp(0.6f, 1.25f, rnd.y);
+    float soft = px * scale * 0.9f;
+    float d = length(f * float2(1.0f, 0.8f));
+    return smoothstep(rad + soft, max(rad - soft, 0.0f), d) * lerp(0.45f, 1.0f, rnd.x);
+}
+
+float sparkle(float2 p, float scale, float threshold, float px) {
+    float2 g = p * scale;
+    float2 id = floor(g);
+    float r = hash21(id + 5.1f);
+    if (r < threshold) {
+        return 0.0f;
+    }
+    float2 o = (hash22(id + 2.3f) - 0.5f) * 0.6f;
+    float2 f = frac(g) - 0.5f - o;
+    float sigma = px * scale * 0.8f;
+    float d2 = dot(f, f) / (sigma * sigma);
+    float tw = pow(saturate(sin(time * (1.2f + 3.0f * r) + r * 60.0f + mouse.x * 25.0f)), 10.0f);
+    return exp(-d2) * tw;
+}
+
+float mistBand(float2 p, float center, float width, float speed, float seed) {
+    float n = noise1(p.x * 1.6f + time * speed + seed) * 0.6f
+            + noise1(p.x * 4.3f - time * speed * 1.7f + seed * 2.0f) * 0.4f;
+    float y = (p.y - center - (n - 0.5f) * width) / width;
+    return exp(-y * y) * (0.40f + 0.60f * n);
+}
+
+// -----------------------------------------------------------------------------
+// Ground lines
+// -----------------------------------------------------------------------------
+// One depth layer of a mountain range: asymmetric peaks spaced so that peaks of the
+// same layer rarely overlap. Two layers (phase 0 and 0.5) interleave to form a range
+// where nearer peaks overlap farther ones with clean diagonal edges.
+float peakLayer(float x, float spacing, float phase, float baseY, float hMin, float hMax,
+                float seed, out float2 apex, out float skew) {
+    float cell = floor(x / spacing - phase);
+    float best = -1.0f;
+    apex = float2(0.0f, -1.0f);
+    skew = 0.0f;
+    [unroll]
+    for (int k = -1; k <= 1; ++k) {
+        float c = cell + (float)k;
+        float r1 = hash11(c * 3.17f + seed);
+        float r2 = hash11(c * 5.31f + seed * 1.9f);
+        float r3 = hash11(c * 9.73f + seed * 2.7f);
+        float r4 = hash11(c * 2.19f + seed * 4.3f);
+        float ax = (c + phase + 0.5f + (r1 - 0.5f) * 0.35f) * spacing;
+        float ay = baseY + lerp(hMin, hMax, r2);
+        float sl = lerp(0.62f, 1.05f, r3);
+        float sr = lerp(0.62f, 1.05f, r4);
+        float hgt = ay - ((x < ax) ? (ax - x) * sl : (x - ax) * sr);
+        if (hgt > best) {
+            best = hgt;
+            apex = float2(ax, ay);
+            skew = r3 - r4;
+        }
+    }
+    float detail = 0.011f * ridged(noise1(x * 9.0f + seed)) + 0.004f * noise1(x * 27.0f + seed * 2.0f);
+    return best + detail - 0.005f;
+}
+
+// Moonlit face (right of the crest) vs shadowed face, with broken rock bands.
+float3 mountainShade(float2 q, float ridge, float2 apex, float skew, float seed,
+                     float3 litCol, float3 shadeCol, bool detailed) {
+    float drop = max(apex.y - q.y, 0.0f);
+    float crestX = apex.x + drop * skew * 0.55f + (noise1(q.y * 38.0f + seed) - 0.5f) * 0.020f * saturate(drop * 8.0f);
+    float lit = smoothstep(-0.003f, 0.003f, q.x - crestX);
+    float3 c = lerp(shadeCol, litCol, lit);
+    if (detailed) {
+        float2 rq = q - apex;
+        float a = atan2(rq.x, max(-rq.y, 0.001f));
+        float r = length(rq);
+        float gul = noise2(float2(a * 22.0f + seed, r * 14.0f)) * 0.65f + noise2(float2(a * 70.0f, r * 45.0f)) * 0.35f;
+        float rock = smoothstep(0.60f, 0.82f, gul) * smoothstep(0.006f, 0.030f, r) * smoothstep(0.0f, 0.012f, ridge - q.y);
+        c *= lerp(1.0f, lerp(0.55f, 0.40f, lit), rock);
+    }
+    return c;
+}
+
+float3 drawMountainLayer(float3 col, float2 q, float spacing, float phase, float baseY, float hMin, float hMax,
+                         float seed, float3 litCol, float3 shadeCol, float hazeBase, float hazeDepth,
+                         bool detailed, float aa) {
+    float2 apex;
+    float skew;
+    float ridge = peakLayer(q.x, spacing, phase, baseY, hMin, hMax, seed, apex, skew);
+    if (q.y < ridge + aa) {
+        float3 c = mountainShade(q, ridge, apex, skew, seed, litCol, shadeCol, detailed);
+        c = lerp(c, HORIZON * 1.1f, saturate(hazeBase + hazeDepth * smoothstep(0.0f, 0.13f, ridge - q.y)));
+        col = lerp(col, c, smoothstep(aa, -aa, q.y - ridge));
+    }
+    return col;
+}
+
+static const float4 FIELD_HILL = float4(0.010f, 1.6f, 0.6f, 0.005f);
+
+float fieldLine(float x) {
+    return hillLine(x, FIELD_HILL, 0.232f);
+}
+
+float foregroundLine(float x) {
+    return 0.085f + 0.030f * sin(x * 2.2f + 0.9f) + 0.014f * sin(x * 5.3f + 2.4f)
+         + 0.005f * noise1(x * 22.0f);
+}
+
+// -----------------------------------------------------------------------------
+// Log cabin (3/4 view, local units; drawn scaled by CAB_S).
+// -----------------------------------------------------------------------------
+static const float CAB_S = 1.2f;
+static const float CAB_FL = -0.085f;
+static const float CAB_FR = 0.045f;
+static const float CAB_WALL = 0.058f;
+static const float2 CAB_BACK_BOTTOM = float2(0.092f, 0.013f);
+static const float2 CAB_BACK_TOP = float2(0.092f, 0.068f);
+static const float2 CAB_APEX_R = float2(0.0685f, 0.108f);
+static const float2 CAB_APEX_L = float2(-0.0615f, 0.108f);
+static const float2 CAB_WIN1 = float2(-0.061f, 0.030f);
+static const float2 CAB_WIN2 = float2(-0.026f, 0.030f);
+static const float2 CAB_DOOR = float2(0.020f, 0.0195f);
+static const float2 CAB_LANTERN = float2(0.035f, 0.041f);
+static const float2 CAB_ATTIC = float2(0.0685f, 0.075f);
+static const float2 CAB_CHIMNEY = float2(-0.036f, 0.110f);
+
+float3 drawCabin(float2 c, float aa, float flicker, float3 col) {
+    if (c.x < -0.12f || c.x > 0.12f || c.y < -0.02f || c.y > 0.15f) {
+        return col;
+    }
+
+    float2 frontBL = float2(CAB_FL, 0.0f);
+    float2 frontBR = float2(CAB_FR, 0.0f);
+    float2 frontTR = float2(CAB_FR, CAB_WALL);
+    float2 frontTL = float2(CAB_FL, CAB_WALL);
+
+    // Front wall faces away from the moon: dark logs.
+    float logs = smoothstep(0.0f, 0.30f, frac(c.y / 0.0073f));
+    float grain = noise2(float2(c.x * 140.0f, floor(c.y / 0.0073f) * 3.1f));
+    float3 frontWood = float3(0.040f, 0.026f, 0.021f) * (0.55f + 0.30f * logs + 0.25f * grain);
+    float front = quadMask(c, frontBL, frontBR, frontTR, frontTL, aa);
+    col = lerp(col, frontWood, front);
+
+    // Gable side faces the moon: slanted logs, cooler and brighter.
+    float sideLogs = smoothstep(0.0f, 0.30f, frac((c.y - (c.x - CAB_FR) * 0.28f) / 0.0073f));
+    float3 sideWood = float3(0.075f, 0.068f, 0.080f) * (0.60f + 0.40f * sideLogs);
+    float sideWall = quadMask(c, frontBR, CAB_BACK_BOTTOM, CAB_BACK_TOP, frontTR, aa);
+    float gable = triMask(c, frontTR, CAB_BACK_TOP, CAB_APEX_R, aa);
+    col = lerp(col, sideWood, max(sideWall, gable));
+
+    // Warm windows with mullions and snowy sills.
+    float2 winHalf = float2(0.0095f, 0.0105f);
+    float win = 0.0f;
+    float sill = 0.0f;
+    float glow = 0.0f;
+    float2 wins[2] = { CAB_WIN1, CAB_WIN2 };
+    [unroll]
+    for (int i = 0; i < 2; ++i) {
+        float2 wq = c - wins[i];
+        float pane = smoothstep(aa, -aa, sdBox(wq, winHalf));
+        float bars = smoothstep(0.0009f, 0.0016f, min(abs(wq.x), abs(wq.y)));
+        win += pane * bars;
+        sill += smoothstep(aa, -aa, sdBox(wq - float2(0.0f, -winHalf.y - 0.0016f), float2(winHalf.x + 0.0022f, 0.0014f)));
+        glow += exp(-length(wq * float2(1.0f, 1.2f)) * 70.0f);
+    }
+    float2 aq = c - CAB_ATTIC;
+    win += smoothstep(aa, -aa, sdBox(aq, float2(0.0055f, 0.0065f)))
+         * smoothstep(0.0007f, 0.0013f, min(abs(aq.x), abs(aq.y)));
+    glow += exp(-length(aq) * 90.0f) * 0.6f;
+
+    float3 interior = WINDOW_LIGHT * flicker * (0.80f + 0.35f * saturate(0.75f - c.y * 9.0f));
+    col = lerp(col, interior, saturate(win));
+    col = lerp(col, float3(0.30f, 0.36f, 0.52f), saturate(sill));
+
+    // Door with a small wreath.
+    float2 dq = c - CAB_DOOR;
+    float door = smoothstep(aa, -aa, sdBox(dq, float2(0.0080f, 0.0195f)));
+    col = lerp(col, float3(0.020f, 0.012f, 0.010f), door);
+    float wreathD = abs(length(dq - float2(0.0f, 0.0075f)) - 0.0042f);
+    col = lerp(col, float3(0.020f, 0.070f, 0.035f), smoothstep(0.0019f, 0.0009f, wreathD) * door);
+    col = lerp(col, float3(0.55f, 0.03f, 0.03f), smoothstep(0.0020f, 0.0008f, length(dq - float2(0.0f, 0.0035f))) * door);
+
+    // Front roof slope under deep snow.
+    float2 eaveL = float2(CAB_FL - 0.009f, CAB_WALL - 0.002f);
+    float2 eaveR = float2(CAB_FR + 0.007f, CAB_WALL - 0.002f);
+    float roof = quadMask(c, eaveL, eaveR, CAB_APEX_R + float2(0.003f, 0.002f), CAB_APEX_L + float2(-0.006f, 0.002f), aa);
+    float roofT = saturate((c.y - CAB_WALL) / (CAB_APEX_R.y - CAB_WALL));
+    float roofTex = noise2(c * float2(90.0f, 160.0f));
+    float3 roofSnow = lerp(float3(0.20f, 0.26f, 0.40f), float3(0.38f, 0.46f, 0.66f), roofT) * (0.90f + 0.18f * roofTex);
+    col = lerp(col, roofSnow, roof);
+
+    // Snow lying on the gable rakes.
+    float rake = min(sdSegment(c, frontTR, CAB_APEX_R), sdSegment(c, CAB_APEX_R, CAB_BACK_TOP));
+    col = lerp(col, float3(0.42f, 0.50f, 0.70f), smoothstep(0.0042f, 0.0042f - aa * 2.0f, rake));
+
+    // Snow lip hanging over the front eave + icicles.
+    float lipBottom = CAB_WALL - 0.002f - 0.0045f - 0.0025f * noise1(c.x * 95.0f);
+    float lip = step(eaveL.x, c.x) * step(c.x, eaveR.x)
+              * smoothstep(lipBottom - aa, lipBottom + aa, c.y) * step(c.y, CAB_WALL);
+    col = lerp(col, float3(0.30f, 0.37f, 0.55f), lip);
+
+    float icCell = floor(c.x / 0.0042f);
+    float icRnd = hash11(icCell * 3.17f);
+    float icLen = 0.002f + 0.011f * icRnd * icRnd;
+    float icFx = frac(c.x / 0.0042f) - 0.5f;
+    float icY = lipBottom - c.y;
+    float icicle = step(eaveL.x + 0.002f, c.x) * step(c.x, eaveR.x - 0.002f)
+                 * step(0.0f, icY) * step(icY, icLen)
+                 * smoothstep(0.20f * (1.0f - icY / icLen) + 0.02f, 0.0f, abs(icFx));
+    col = lerp(col, float3(0.45f, 0.55f, 0.78f), icicle * 0.85f);
+
+    // Stone chimney with a snow cap.
+    float2 chq = c - CAB_CHIMNEY;
+    float chimney = smoothstep(aa, -aa, sdBox(chq, float2(0.0062f, 0.016f)));
+    float stones = noise2(chq * 420.0f);
+    col = lerp(col, float3(0.045f, 0.045f, 0.055f) * (0.7f + 0.5f * stones), chimney);
+    float cap = smoothstep(aa, -aa, sdBox(chq - float2(0.0f, 0.0168f), float2(0.0078f, 0.0026f)) - 0.0008f);
+    col = lerp(col, float3(0.40f, 0.48f, 0.68f), cap);
+
+    // Snow bank hugging the base of the walls.
+    float bankLine = (c.x < CAB_FR ? 0.0f : (c.x - CAB_FR) * 0.28f) + 0.0060f + 0.0035f * noise1(c.x * 120.0f);
+    float bank = smoothstep(aa, -aa, c.y - bankLine) * smoothstep(-0.003f, 0.0005f, c.y)
+               * smoothstep(CAB_FL - 0.016f, CAB_FL - 0.006f, c.x)
+               * smoothstep(CAB_BACK_BOTTOM.x + 0.010f, CAB_BACK_BOTTOM.x, c.x);
+    float3 bankCol = SNOW_SHADE * 1.30f + WARM * 0.42f * flicker
+                   * (exp(-abs(c.x - CAB_WIN1.x) * 34.0f) + exp(-abs(c.x - CAB_WIN2.x) * 34.0f)
+                      + 0.7f * exp(-abs(c.x - CAB_LANTERN.x) * 45.0f));
+    col = lerp(col, bankCol, bank);
+
+    // Lantern by the door.
+    float lantern = length(c - CAB_LANTERN);
+    col += WARM * (exp(-lantern * lantern / 0.0000045f) * 2.2f + exp(-lantern * 60.0f) * 0.20f) * flicker;
+
+    // Window light bleeding into the night air.
+    col += WARM * glow * 0.22f * flicker;
+    return col;
+}
+
+// -----------------------------------------------------------------------------
+// Decorated spruce with warm fairy lights and a gold star.
+// -----------------------------------------------------------------------------
+static const float XT_H = 0.250f;
+static const float XT_W = 0.080f;
+
+float3 drawChristmasTree(float2 q, float aa, float px, float sway, float3 col) {
+    const float boxX = XT_W * 2.2f;
+    const float boxTop = XT_H + 0.09f;
+    if (abs(q.x) > boxX || q.y < -0.03f || q.y > boxTop) {
+        return col;
+    }
+    // Additive glows fade to zero before the bounding box edge (no visible box).
+    float window = smoothstep(boxX, boxX * 0.70f, abs(q.x))
+                 * smoothstep(-0.03f, -0.01f, q.y) * smoothstep(boxTop, boxTop - 0.03f, q.y);
+
+    float2 tq = q;
+    float bend = saturate(q.y / XT_H);
+    tq.x -= sway * bend * bend;
+
+    float snow;
+    float cov = spruce(tq, XT_H, XT_W, 0.37f, aa, snow);
+    float inner = saturate(1.0f - abs(tq.x) / max(XT_W * (1.0f - bend), 0.01f));
+    float3 needles = float3(0.008f, 0.028f, 0.024f) + WARM * 0.022f * inner * (1.0f - bend * 0.5f);
+    float3 snowCol = lerp(float3(0.16f, 0.21f, 0.34f), float3(0.40f, 0.49f, 0.70f), step(0.0f, tq.x));
+    col = lerp(col, lerp(needles, snowCol, snow * 0.85f), cov);
+
+    // Soft warm bloom from all the lights together.
+    col += WARM * 0.035f * window * exp(-length((tq - float2(0.0f, XT_H * 0.42f)) * float2(7.0f, 3.6f)));
+
+    // Fairy lights spiralling around the tree.
+    const uint BULBS = 32;
+    float3 lights = float3(0.0f, 0.0f, 0.0f);
+    float r2 = 4.4f * px * px;
+    [loop]
+    for (uint i = 0; i < BULBS; ++i) {
         float fi = (float)i;
-        float tBase = h * (0.10f + fi * 0.165f);
-        float tTop  = h * (0.42f + fi * 0.155f);
-        float tHalfW = w * (1.0f - fi * 0.175f);
-
-        if (p.y >= tBase && p.y <= tTop) {
-            float ty = (p.y - tBase) / max(tTop - tBase, 0.001f);
-            float droop = 0.04f * sin(abs(px) * 45.0f + fi * 2.0f) * (1.0f - ty);
-            float allowedW = tHalfW * (1.0f - ty * 0.92f) + droop * w;
-            float edge = smoothstep(allowedW + 0.004f, allowedW - 0.004f, abs(px));
-            tiers = max(tiers, edge);
-        }
+        float t = (fi + 0.5f) / (float)BULBS;
+        float hy = lerp(0.10f, 0.90f, t);
+        float ang = t * TAU * 4.3f + 0.6f;
+        float env = XT_W * pow(saturate(1.0f - hy), 1.05f) * 0.82f;
+        float2 bp = float2(sin(ang) * env, hy * XT_H - 0.006f);
+        float vis = lerp(0.10f, 1.0f, smoothstep(-0.25f, 0.35f, cos(ang)));
+        float2 d = tq - bp;
+        float dd = dot(d, d);
+        float h = hash11(fi * 7.31f + 1.0f);
+        float tw = 0.68f + 0.32f * sin(time * (0.9f + 1.6f * h) + h * 40.0f);
+        float3 bulb = float3(1.0f, 0.74f, 0.40f);
+        uint ci = i % 5u;
+        if (ci == 1u) bulb = float3(1.0f, 0.16f, 0.10f);
+        if (ci == 3u) bulb = float3(1.0f, 0.55f, 0.12f);
+        lights += bulb * vis * tw * (exp(-dd / r2) * 2.6f + exp(-sqrt(dd) * 75.0f) * 0.12f);
     }
+    col += lights * window;
 
-    return max(trunk, tiers);
+    // Gold star on top.
+    float2 sq = tq - float2(0.0f, XT_H + 0.007f);
+    float pulse = 0.88f + 0.12f * sin(time * 1.7f);
+    float star = smoothstep(aa, -aa, sdStar5(sq, 0.0105f, 0.45f));
+    col = lerp(col, float3(1.6f, 1.05f, 0.40f) * pulse, star);
+    float sd = length(sq);
+    col += float3(1.0f, 0.70f, 0.30f) * (exp(-sd * 55.0f) * 0.28f
+         + (exp(-abs(sq.x) * 900.0f) * exp(-abs(sq.y) * 70.0f)
+          + exp(-abs(sq.y) * 900.0f) * exp(-abs(sq.x) * 70.0f)) * 0.45f) * pulse * window;
+    return col;
 }
 
-// Seamless 3x3 tiled snowfall layer (zero grid-edge clipping, silky circular bokeh!)
-float snowBokehLayer(float2 p, float scale, float fallSpeed, float windDrift, float softness, float sizeScale, float t, float seedOffset) {
-    float2 uv = p * scale;
-    uv.y += t * fallSpeed;
-    // Bounded smooth wind integral (stays silky-smooth even after hours of runtime!)
-    float gustOffset = sin(t * 0.38f + seedOffset * 0.2f) * 0.75f + cos(t * 0.85f + seedOffset) * 0.22f;
-    uv.x -= t * windDrift + gustOffset;
-
-    float2 id = floor(uv);
-    float2 gv = frac(uv) - 0.5f;
-
-    float accum = 0.0f;
-    [unroll]
-    for (int y = -1; y <= 1; ++y) {
-        [unroll]
-        for (int x = -1; x <= 1; ++x) {
-            float2 offs = float2((float)x, (float)y);
-            float2 cellId = id + offs;
-            float2 rnd = hash22(cellId + seedOffset);
-
-            // Slight organic flutter per snowflake
-            float flutterX = sin(t * (1.1f + rnd.x * 2.2f) + rnd.y * 20.0f) * 0.24f;
-            float flutterY = cos(t * (0.9f + rnd.y * 1.6f) + rnd.x * 15.0f) * 0.12f;
-
-            float2 flakePos = offs + (rnd - 0.5f) * 0.72f + float2(flutterX, flutterY);
-            float dist = length(gv - flakePos);
-
-            float radius = lerp(0.055f, 0.155f, hash21(cellId + seedOffset + 7.3f)) * sizeScale;
-            float flake = smoothstep(radius + softness, max(radius - softness, 0.0f), dist);
-
-            // Soft luminous bokeh core
-            float brightness = lerp(0.45f, 1.0f, hash21(cellId + seedOffset + 19.1f));
-            accum += flake * brightness;
-        }
-    }
-    return saturate(accum);
-}
-
-// Twinkling winter starfield
-float starLayer(float2 p, float scale, float t) {
-    float2 uv = p * scale;
-    float2 id = floor(uv);
-    float2 gv = frac(uv) - 0.5f;
-    float rnd = hash21(id);
-    if (rnd < 0.955f) {
-        return 0.0f;
-    }
-    float2 offs = (hash22(id + 13.7f) - 0.5f) * 0.68f;
-    float d = length(gv - offs);
-    float twinkle = 0.55f + 0.45f * sin(t * (1.8f + rnd * 4.5f) + rnd * 90.0f);
-    float core = smoothstep(0.075f, 0.0f, d);
-    float glint = exp(-abs(gv.x - offs.x) * 42.0f) * exp(-abs(gv.y - offs.y) * 9.0f)
-                + exp(-abs(gv.y - offs.y) * 42.0f) * exp(-abs(gv.x - offs.x) * 9.0f);
-    return (core + glint * 0.28f * step(0.985f, rnd)) * twinkle;
-}
-
-// Periodic shooting star / Christmas star streak
-float shootingStar(float2 p, float t) {
-    float cycle = fmod(t + 3.5f, 11.0f);
-    if (cycle > 1.05f) {
-        return 0.0f;
-    }
-    float prog = cycle / 1.05f;
-    float2 startPos = float2(0.55f, 0.88f);
-    float2 dir = normalize(float2(-0.88f, -0.35f));
-    float2 head = startPos + dir * prog * 0.78f;
-    float2 rel = p - head;
-
-    float along = dot(rel, -dir);
-    float perp = abs(dot(rel, float2(-dir.y, dir.x)));
-    float trail = smoothstep(0.0f, 0.015f, along) * smoothstep(0.24f, 0.0f, along);
-    float beam = exp(-perp / lerp(0.0038f, 0.0005f, saturate(along / 0.24f))) * trail;
-    float headGlow = exp(-length(rel) * 55.0f) * 1.4f;
-    return (beam + headGlow) * sin(prog * 3.14159265f);
-}
-
-// Magical Santa's Sleigh & Reindeer flying periodically across the moonlit sky
-void santaSleigh(float2 p, float t, out float silhouetteMask, out float stardustGlow) {
-    silhouetteMask = 0.0f;
-    stardustGlow = 0.0f;
-
-    float cycle = fmod(t + 6.0f, 20.0f);
-    float duration = 9.5f;
-    if (cycle > duration) {
-        return;
-    }
-
-    float prog = cycle / duration;
-    float sx = lerp(-1.35f, 1.35f, prog);
-    float sy = 0.60f + sin(prog * 3.14159265f) * 0.14f + sin(t * 2.6f) * 0.008f;
-
-    float2 rel = p - float2(sx, sy);
-
-    // Golden sparkling magic stardust trail behind the sleigh
-    if (rel.x < 0.02f && rel.x > -0.65f) {
-        float trailWave = sin(rel.x * 16.0f + t * 5.0f) * 0.012f;
-        float dy = abs(rel.y - trailWave);
-        float trailFade = smoothstep(-0.65f, -0.02f, rel.x);
-        float ribbon = exp(-dy * 48.0f) * trailFade;
-        float sparkles = pow(saturate(noise2D(float2(rel.x * 48.0f - t * 6.0f, rel.y * 55.0f))), 4.0f) * 4.0f;
-        stardustGlow = ribbon * (0.35f + sparkles) * sin(prog * 3.14159265f);
-    }
-
-    // Compact stylized sleigh + 3 reindeer silhouettes
-    if (abs(rel.x) < 0.18f && abs(rel.y) < 0.06f) {
-        // Sleigh body & runner
-        float runner = smoothstep(0.0045f, 0.0015f, sdSegment(rel, float2(-0.065f, -0.010f), float2(-0.010f, -0.010f)));
-        float sleigh = smoothstep(0.004f, 0.0f, sdBox(rel - float2(-0.038f, 0.001f), float2(0.022f, 0.009f)));
-        float santaHead = smoothstep(0.009f, 0.004f, length(rel - float2(-0.042f, 0.015f)));
-        float reins = smoothstep(0.0018f, 0.0005f, sdSegment(rel, float2(-0.018f, 0.004f), float2(0.095f, 0.012f)));
-
-        float deer = 0.0f;
-        [unroll]
-        for (int i = 0; i < 3; ++i) {
-            float fi = (float)i;
-            float dx = 0.028f + fi * 0.036f;
-            float bob = sin(t * 9.0f + fi * 1.4f) * 0.0035f;
-            float2 dp = rel - float2(dx, 0.006f + bob);
-            float body = smoothstep(0.004f, 0.001f, sdBox(dp, float2(0.008f, 0.0045f)));
-            float head = smoothstep(0.0055f, 0.002f, length(dp - float2(0.009f, 0.007f)));
-            float legs = smoothstep(0.0022f, 0.0005f, sdSegment(dp, float2(-0.005f, -0.003f), float2(-0.009f, -0.011f)))
-                       + smoothstep(0.0022f, 0.0005f, sdSegment(dp, float2(0.005f, -0.003f), float2(0.009f, -0.010f)));
-            deer = max(deer, saturate(body + head + legs));
-        }
-
-        silhouetteMask = saturate(max(max(runner, sleigh), max(max(santaHead, reins), deer)));
-    }
+// -----------------------------------------------------------------------------
+float3 acesFilm(float3 x) {
+    return saturate((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f));
 }
 
 float4 PSMain(VSOutput input) : SV_TARGET {
     float2 uv = float2(input.uv.x, 1.0f - input.uv.y);
     float aspect = resolution.x / max(resolution.y, 1.0f);
-
-    // Centered aspect-corrected coordinates: y in [0..1] (0 bottom, 1 top), x in [-aspect/2 .. aspect/2]
+    float px = 1.0f / max(resolution.y, 1.0f);
+    float aa = px * 0.9f;
     float2 p = float2((uv.x - 0.5f) * aspect, uv.y);
+    float2 m = (mouse - 0.5f) * float2(1.0f, 0.5f);
 
-    // Subtle mouse parallax vector
-    float2 mOff = float2(mouse.x - 0.5f, mouse.y - 0.5f);
+    float flicker = 0.92f + 0.05f * sin(time * 7.3f) + 0.03f * sin(time * 17.9f + 1.3f);
+    float wind = 0.6f + 0.4f * sin(time * 0.37f) * cos(time * 0.13f);
 
-    // Live gusting winter wind
-    float windGust = 0.45f + 0.25f * sin(time * 0.35f) + 0.12f * cos(time * 0.92f);
+    // ---------------------------------------------------------------- sky
+    float2 sp = p + m * 0.006f;
+    float2 moonPos = float2(0.29f * aspect, 0.79f);
+    float md = length(sp - moonPos);
+    float3 col = skyGradient(sp, md);
 
-    // =========================================================================
-    // 1. DEEP WINTER NIGHT SKY, TWINKLING STARS, WINTER AURORA & FULL MOON
-    // =========================================================================
-    float2 skyP = p + mOff * float2(0.025f, 0.012f);
-
-    float3 skyTop     = float3(0.012f, 0.025f, 0.068f);
-    float3 skyMid     = float3(0.026f, 0.062f, 0.145f);
-    float3 skyHorizon = float3(0.075f, 0.105f, 0.185f);
-
-    float3 col = lerp(skyHorizon, skyMid, smoothstep(0.18f, 0.55f, skyP.y));
-    col = lerp(col, skyTop, smoothstep(0.50f, 1.0f, skyP.y));
-
-    // Crisp winter stars
-    float stars = starLayer(skyP, 20.0f, time) * 0.95f
-                + starLayer(skyP + float2(4.3f, 2.1f), 36.0f, time * 0.85f) * 0.55f;
-    stars *= smoothstep(0.30f, 0.78f, skyP.y);
-    col += stars * float3(0.84f, 0.92f, 1.0f);
-
-    // Flowing Winter Aurora across the upper sky
-    float3 aurora = float3(0.0f, 0.0f, 0.0f);
-    float tAur = time * 0.20f;
-    [unroll]
-    for (int i = 0; i < 3; ++i) {
-        float fi = (float)i;
-        float wave = sin(skyP.x * (2.2f + fi * 0.6f) + tAur * (1.2f + fi * 0.3f) + fi * 2.0f) * 0.065f;
-        float n = fbm(float2(skyP.x * 2.1f + tAur * 0.45f, fi * 4.3f + tAur * 0.2f));
-        float bandY = skyP.y - (0.64f + fi * 0.065f) - wave - (n - 0.5f) * 0.12f;
-        float ribbon = smoothstep(-0.045f, 0.015f, bandY) * exp(-max(bandY, 0.0f) * 10.5f);
-        float streaks = 0.60f + 0.40f * noise2D(float2(skyP.x * 14.0f + n * 2.5f, tAur * 0.9f + fi * 3.0f));
-
-        float3 cLow  = float3(0.06f, 0.82f, 0.62f);
-        float3 cHigh = float3(0.22f, 0.46f, 0.95f);
-        float3 bandCol = lerp(cLow, cHigh, saturate(bandY * 5.0f));
-        aurora += bandCol * ribbon * streaks * (0.28f / (1.0f + fi * 0.35f));
+    if (sp.y > 0.36f) {
+        float starMask = smoothstep(0.38f, 0.72f, sp.y) * smoothstep(0.06f, 0.25f, md);
+        float stars = starField(sp, 75.0f, 0.24f, 0.55f, px) * 0.55f
+                    + starField(sp + 3.7f, 27.0f, 0.10f, 0.75f, px);
+        col += float3(0.80f, 0.88f, 1.0f) * stars * starMask * 0.40f;
     }
-    col += aurora * smoothstep(0.40f, 0.68f, skyP.y);
-
-    // Occasional shooting star
-    col += float3(0.95f, 0.96f, 1.0f) * shootingStar(skyP, time) * 0.95f;
-
-    // Luminous Full Moon with soft atmospheric halo & craters
-    float2 moonPos = float2(-0.34f * aspect, 0.77f);
-    float moonDist = length(skyP - moonPos);
-    float moonDisc = smoothstep(0.072f, 0.066f, moonDist);
-    float moonTex = fbm((skyP - moonPos) * 28.0f + float2(2.4f, 1.7f));
-    float3 moonCol = lerp(float3(0.86f, 0.91f, 0.98f), float3(1.0f, 0.98f, 0.92f), 0.55f + 0.45f * moonTex);
-
-    float moonGlow = exp(-moonDist * 4.2f) * 0.42f + exp(-moonDist * 13.0f) * 0.45f;
-    col += float3(0.42f, 0.58f, 0.85f) * moonGlow;
-    col = lerp(col, moonCol * 1.25f, moonDisc);
-
-    // Santa's Sleigh silhouette + golden magic trail gliding across the moonlit sky
-    float sleighSil = 0.0f;
-    float sleighTrail = 0.0f;
-    santaSleigh(skyP, time, sleighSil, sleighTrail);
-    col += float3(1.0f, 0.82f, 0.38f) * sleighTrail * 0.95f;
-    col = lerp(col, float3(0.015f, 0.025f, 0.055f), sleighSil * 0.92f);
-
-    // Soft moonlit winter clouds drifting slowly across the upper sky
-    float cloudN = fbm(float2(skyP.x * 1.9f - time * 0.028f, skyP.y * 4.2f + 1.3f));
-    float cloudMask = smoothstep(0.48f, 0.82f, cloudN) * smoothstep(0.38f, 0.65f, skyP.y) * smoothstep(0.98f, 0.72f, skyP.y);
-    float moonRim = exp(-moonDist * 3.0f);
-    float3 cloudCol = lerp(float3(0.06f, 0.10f, 0.20f), float3(0.55f, 0.68f, 0.88f), moonRim * 0.75f);
-    col = lerp(col, cloudCol, cloudMask * 0.42f);
-
-    // =========================================================================
-    // 2. FAR MOONLIT ALPINE MOUNTAINS
-    // =========================================================================
-    float2 mtnP = p + mOff * float2(0.045f, 0.018f);
-    float farRidge = 0.34f
-                   + 0.14f * fbm(float2(mtnP.x * 1.75f + 2.3f, 0.5f))
-                   + 0.05f * sin(mtnP.x * 3.2f + 0.6f);
-    float farMask = smoothstep(farRidge + 0.004f, farRidge - 0.004f, mtnP.y);
-
-    float ridgeShade = fbm(float2(mtnP.x * 7.5f, mtnP.y * 9.0f));
-    float snowCap = smoothstep(farRidge - 0.12f, farRidge - 0.005f, mtnP.y);
-    float3 farMtnCol = lerp(float3(0.045f, 0.075f, 0.145f), float3(0.24f, 0.34f, 0.52f), snowCap * (0.55f + 0.45f * ridgeShade));
-    farMtnCol += aurora * 0.18f;
-    col = lerp(col, farMtnCol, farMask);
-
-    // =========================================================================
-    // 3. MIDGROUND SNOWY HILLSIDES, COZY ALPINE CABIN & GRAND CHRISTMAS TREE
-    // =========================================================================
-    float2 midP = p + mOff * float2(0.075f, 0.028f);
-
-    // Rolling snow hills (slightly dipped in the center for the frozen pond)
-    float hillHeight = 0.225f
-                     + 0.048f * cos(midP.x * 2.1f - 0.4f)
-                     + 0.024f * sin(midP.x * 4.5f + 1.2f)
-                     + 0.018f * fbm(float2(midP.x * 4.0f, 1.5f));
-    float hillMask = smoothstep(hillHeight + 0.003f, hillHeight - 0.003f, midP.y);
-
-    // Distant pine tree line along the ridge
-    float bgTreeLine = 0.0f;
-    [unroll]
-    for (int tIdx = 0; tIdx < 7; ++tIdx) {
-        float ft = (float)tIdx;
-        float tx = -0.78f + ft * 0.26f + (hash11(ft * 17.3f) - 0.5f) * 0.08f;
-        // Leave clear view around the main Christmas tree and cabin
-        float skipClear = step(0.14f, abs(tx - (-0.16f))) * step(0.18f, abs(tx - 0.28f));
-        float ty = 0.215f + 0.045f * cos(tx * 2.1f - 0.4f);
-        float th = 0.13f + hash11(ft * 9.1f) * 0.07f;
-        float sway = sin(time * 1.1f + ft * 2.0f) * 0.004f * windGust;
-        bgTreeLine = max(bgTreeLine, pineTreeMask(midP - float2(tx, ty - 0.01f), th, th * 0.38f, sway) * skipClear);
-    }
-    col = lerp(col, float3(0.025f, 0.050f, 0.092f), bgTreeLine);
-
-    // Warm fireplace flicker value (drives cabin windows, snow glow & reflections!)
-    float hearthFlicker = 0.88f
-                        + 0.07f * sin(time * 6.3f)
-                        + 0.05f * sin(time * 13.7f + 1.2f);
-
-    // Cozy Alpine Cabin coordinates (right hillside)
-    float2 cabinPos = float2(0.30f, 0.225f);
-    float2 cp = midP - cabinPos;
-
-    // Rising, curling animated Chimney Smoke!
-    float2 chimneyTop = float2(0.068f, 0.148f);
-    float2 smokeP = cp - chimneyTop;
-    if (smokeP.y > -0.01f && smokeP.y < 0.42f) {
-        float rise = smokeP.y;
-        float driftX = rise * (0.38f * windGust) + sin(rise * 14.0f - time * 1.6f) * 0.018f * rise * 4.0f;
-        float smokeDistX = abs(smokeP.x - driftX);
-        float smokeWidth = 0.012f + rise * 0.22f;
-        float smokeShape = smoothstep(smokeWidth, 0.0f, smokeDistX)
-                         * smoothstep(-0.005f, 0.025f, rise)
-                         * smoothstep(0.40f, 0.04f, rise);
-        float puff = fbm(float2(smokeP.x * 16.0f - time * 0.35f, smokeP.y * 12.0f - time * 0.85f));
-        float smokeAlpha = smokeShape * smoothstep(0.28f, 0.78f, puff) * 0.55f;
-        float3 smokeCol = lerp(float3(0.28f, 0.36f, 0.52f), float3(0.68f, 0.75f, 0.86f), exp(-rise * 4.5f));
-        col = lerp(col, smokeCol, smokeAlpha);
+    if (sp.y > 0.46f) {
+        col += aurora(sp) * smoothstep(0.08f, 0.45f, md);
     }
 
-    // Snow hillside surface with moonlit shading + warm light pools from Cabin & Christmas Tree
-    float2 treePos = float2(-0.18f, 0.185f);
-    float treeSnowGlow = exp(-length((midP - float2(treePos.x, treePos.y + 0.02f)) * float2(3.6f, 7.5f)));
-    float cabinSnowGlow = exp(-length((midP - float2(cabinPos.x, cabinPos.y + 0.01f)) * float2(3.8f, 7.2f)));
+    // Moon
+    const float moonR = 0.040f;
+    col += MOON_GLOW * (exp(-md * 32.0f) * 0.40f + exp(-md * 10.0f) * 0.10f);
+    if (md < moonR + 3.0f * px) {
+        float2 mq = (sp - moonPos) / moonR;
+        float maria = fbm3(mq * 1.7f + float2(4.1f, 1.7f));
+        float lum = 1.0f - 0.24f * smoothstep(0.42f, 0.68f, maria);
+        lum *= 0.86f + 0.14f * sqrt(saturate(1.0f - dot(mq, mq)));
+        col = lerp(col, float3(1.0f, 0.96f, 0.88f) * lum * 2.4f, smoothstep(moonR + px, moonR - px, md));
+    }
 
-    float snowSparkle = pow(saturate(noise2D(midP * 115.0f + float2(sin(time * 0.6f) * 0.2f, 0.0f))), 10.0f) * 2.5f;
-    float3 hillCol = lerp(float3(0.11f, 0.17f, 0.30f), float3(0.32f, 0.44f, 0.64f), smoothstep(0.06f, hillHeight, midP.y));
-    hillCol += float3(0.65f, 0.80f, 1.0f) * snowSparkle * 0.22f;
-    hillCol += float3(1.00f, 0.58f, 0.20f) * cabinSnowGlow * 0.55f * hearthFlicker;
-    hillCol += float3(0.95f, 0.68f, 0.30f) * treeSnowGlow * 0.48f;
-    col = lerp(col, hillCol, hillMask);
+    // Thin moonlit cloud streaks
+    if (sp.y > 0.50f && sp.y < 0.98f) {
+        float cn = fbm3(float2(sp.x * 1.1f - time * 0.006f, sp.y * 7.5f + 2.0f));
+        float cm = smoothstep(0.56f, 0.82f, cn) * smoothstep(0.50f, 0.62f, sp.y) * smoothstep(0.98f, 0.82f, sp.y);
+        float3 cc = lerp(float3(0.040f, 0.060f, 0.110f), float3(0.48f, 0.56f, 0.74f), exp(-md * 3.2f));
+        col = lerp(col, cc, cm * 0.55f);
+    }
 
-    // Draw the Cozy Alpine Cabin
+    // ------------------------------------------------------ far mountains
+    // Distant range: tall, pale, mostly haze.
+    float2 bp = p + m * 0.009f;
+    if (bp.y > 0.30f && bp.y < 0.64f) {
+        float3 lit = float3(0.20f, 0.25f, 0.39f);
+        float3 shade = float3(0.070f, 0.095f, 0.165f);
+        col = drawMountainLayer(col, bp, 0.80f, 0.0f, 0.395f, 0.10f, 0.20f, 41.0f, lit, shade, 0.50f, 0.38f, false, aa);
+        col = drawMountainLayer(col, bp, 0.80f, 0.5f, 0.385f, 0.08f, 0.17f, 53.0f, lit, shade, 0.46f, 0.40f, false, aa);
+    }
+
+    // Nearer range: crisp moonlit faces and broken rock bands.
+    float2 mp = p + m * 0.012f;
+    if (mp.y > 0.285f && mp.y < 0.56f) {
+        float3 lit = float3(0.24f, 0.30f, 0.46f);
+        float3 shade = float3(0.050f, 0.072f, 0.130f);
+        col = drawMountainLayer(col, mp, 0.56f, 0.25f, 0.368f, 0.06f, 0.14f, 7.0f, lit, shade, 0.24f, 0.56f, true, aa);
+        col = drawMountainLayer(col, mp, 0.56f, 0.75f, 0.360f, 0.04f, 0.11f, 19.0f, lit, shade, 0.20f, 0.58f, true, aa);
+    }
+
+    // ---------------------------------------------------- far forest row
+    float2 f1 = p + m * 0.018f;
+    if (f1.y > 0.22f && f1.y < 0.40f) {
+        float4 h1 = float4(0.016f, 1.35f, 0.4f, 0.007f);
+        float s1;
+        float t1 = forestRow(f1, 0.0115f, 0.020f, 0.044f, 0.30f, 0.318f, h1, 11.0f, aa, s1);
+        float line1 = hillLine(f1.x, h1, 0.318f);
+        float cov1 = max(t1, smoothstep(aa, -aa, f1.y - line1));
+        float3 row1 = lerp(float3(0.018f, 0.032f, 0.058f), HORIZON, 0.55f) + SNOW_LIT * s1 * 0.12f;
+        row1 = lerp(row1, MIST, smoothstep(line1, line1 - 0.06f, f1.y) * 0.55f);
+        col = lerp(col, row1, cov1);
+        col = lerp(col, MIST, mistBand(f1, 0.300f, 0.028f, 0.010f, 3.0f) * 0.55f);
+    }
+
+    // ---------------------------------------------------- mid forest row
+    float2 f2 = p + m * 0.028f;
+    if (f2.y > 0.20f && f2.y < 0.37f) {
+        // Trees stand right on the far edge of the snowfield.
+        float s2;
+        float t2 = forestRow(f2, 0.020f, 0.040f, 0.092f, 0.31f, 0.238f, FIELD_HILL, 23.0f, aa, s2);
+        float line2 = hillLine(f2.x, FIELD_HILL, 0.238f);
+        float cov2 = max(t2, smoothstep(aa, -aa, f2.y - line2));
+        float3 row2 = lerp(float3(0.010f, 0.020f, 0.034f), HORIZON, 0.24f) + SNOW_LIT * s2 * 0.32f;
+        row2 = lerp(row2, MIST * 0.8f, smoothstep(line2, line2 - 0.035f, f2.y) * 0.45f);
+        col = lerp(col, row2, cov2);
+        col = lerp(col, MIST, mistBand(f2, 0.240f, 0.016f, 0.014f, 9.0f) * 0.35f);
+    }
+
+    // -------------------------------------------------------- snowfield
+    float2 gp = p + m * 0.040f;
+    float2 cabinBase = float2(0.262f, 0.160f);
+    float2 treeBase = float2(0.035f, 0.148f);
+    float fLine = fieldLine(gp.x);
+    if (gp.y < fLine + aa) {
+        float below = fLine - gp.y;
+        float depthT = saturate(below / 0.22f);
+        float und = noise2(float2(gp.x * 2.2f, gp.y * 9.0f));
+        float und2 = noise2(float2(gp.x * 9.0f, gp.y * 40.0f));
+        float3 c = lerp(SNOW_SHADE, SNOW_LIT * 0.92f, 0.42f + 0.30f * und + 0.10f * und2 - 0.20f * depthT);
+
+        // The moon is behind the treeline, so the forest throws a ragged shadow toward us.
+        float shadowEdge = 0.010f + 0.010f * noise1(gp.x * 9.0f) + 0.006f * noise1(gp.x * 55.0f);
+        float shade = smoothstep(shadowEdge, shadowEdge - 0.006f, below);
+
+        // Cabin and tree shadows fall toward the viewer, to the left.
+        float2 cq = (gp - cabinBase) / CAB_S;
+        float2 sv = float2(-0.055f, -0.048f);
+        float2 sA = float2(CAB_FL - 0.004f, 0.0f);
+        float2 sB = float2(CAB_BACK_BOTTOM.x + 0.004f, CAB_BACK_BOTTOM.y);
+        shade = max(shade, quadMask(cq, sA + sv, sB + sv, sB, sA, 0.006f) * 0.85f);
+        float2 tqs = gp - treeBase;
+        shade = max(shade, triMask(tqs, float2(-0.115f, -0.080f), float2(0.030f, 0.004f), float2(-0.030f, 0.004f), 0.008f) * 0.75f);
+        c = lerp(c, SNOW_SHADE * 0.85f, shade * 0.75f);
+
+        // Warm light pools from windows, lantern and the tree.
+        float2 w1 = cabinBase + (CAB_WIN1 - float2(0.0f, 0.036f)) * CAB_S;
+        float2 w2 = cabinBase + (CAB_WIN2 - float2(0.0f, 0.036f)) * CAB_S;
+        float2 ln = cabinBase + float2(CAB_LANTERN.x, -0.008f) * CAB_S;
+        float pool = exp(-length((gp - w1) * float2(24.0f, 58.0f)))
+                   + exp(-length((gp - w2) * float2(24.0f, 58.0f)))
+                   + exp(-length((gp - ln) * float2(26.0f, 66.0f))) * 0.8f;
+        float treePool = exp(-length((gp - treeBase + float2(0.0f, 0.008f)) * float2(8.0f, 26.0f)));
+        c += WARM * (pool * 0.32f * flicker + treePool * 0.20f);
+
+        c += float3(0.75f, 0.85f, 1.0f) * sparkle(gp, 160.0f, 0.985f, px) * 0.9f;
+        col = lerp(col, c, smoothstep(aa, -aa, gp.y - fLine));
+    }
+
+    // Chimney smoke, drifting with the wind.
     {
-        float chimney = smoothstep(0.003f, 0.0f, sdBox(cp - float2(0.068f, 0.120f), float2(0.014f, 0.028f)));
-        float walls   = smoothstep(0.003f, 0.0f, sdBox(cp - float2(0.0f, 0.044f), float2(0.105f, 0.048f)));
-
-        // Pitched gable roof
-        float roofY = 0.155f - abs(cp.x) * 0.52f;
-        float roofMask = step(0.082f, cp.y) * smoothstep(roofY + 0.004f, roofY - 0.003f, cp.y) * step(abs(cp.x), 0.132f);
-        float roofSnow = step(roofY - 0.016f, cp.y) * roofMask;
-
-        float cabinBody = max(chimney, max(walls, roofMask));
-        float3 woodCol = float3(0.055f, 0.040f, 0.045f);
-        float3 cabinCol = lerp(woodCol, float3(0.58f, 0.70f, 0.88f), roofSnow * 0.85f);
-        col = lerp(col, cabinCol, cabinBody);
-
-        // Glowing warm hearth windows (left big window, right window, attic triangular window)
-        float win1 = smoothstep(0.002f, 0.0f, sdBox(cp - float2(-0.048f, 0.046f), float2(0.022f, 0.020f)));
-        float win2 = smoothstep(0.002f, 0.0f, sdBox(cp - float2( 0.045f, 0.046f), float2(0.020f, 0.020f)));
-        float winAttic = smoothstep(0.002f, 0.0f, sdBox(cp - float2(0.0f, 0.108f), float2(0.013f, 0.013f)));
-        float door = smoothstep(0.002f, 0.0f, sdBox(cp - float2(0.0f, 0.030f), float2(0.015f, 0.030f)));
-
-        // Window mullion crossbars
-        float mullion1 = step(0.0028f, abs(cp.x - (-0.048f))) * step(0.0028f, abs(cp.y - 0.046f));
-        float mullion2 = step(0.0028f, abs(cp.x -   0.045f))  * step(0.0028f, abs(cp.y - 0.046f));
-        float litWindows = saturate(win1 * mullion1 + win2 * mullion2 + winAttic);
-
-        float3 warmLight = float3(1.45f, 0.84f, 0.28f) * hearthFlicker;
-        col = lerp(col, float3(0.09f, 0.05f, 0.03f), door * 0.85f);
-        col = lerp(col, warmLight, litWindows);
-
-        // Soft volumetric window glow bleeding into the winter night air
-        float winHalo = exp(-length(cp - float2(-0.048f, 0.046f)) * 13.0f)
-                      + exp(-length(cp - float2( 0.045f, 0.046f)) * 13.0f)
-                      + exp(-length(cp - float2( 0.000f, 0.108f)) * 18.0f) * 0.7f;
-        col += float3(1.0f, 0.56f, 0.16f) * winHalo * 0.28f * hearthFlicker;
-    }
-
-    // =========================================================================
-    // 4. GRAND ILLUMINATED CHRISTMAS TREE (CENTER-LEFT HERO!)
-    // =========================================================================
-    {
-        float2 tp = midP - treePos;
-        float treeH = 0.34f;
-        float treeW = 0.135f;
-        float treeSway = sin(time * 0.95f) * 0.006f * windGust;
-        float tMask = pineTreeMask(tp, treeH, treeW, treeSway);
-
-        // Deep festive evergreen with soft moonlight rim & subtle snow dusting on branch tips
-        float normY = saturate(tp.y / treeH);
-        float branchSnow = smoothstep(0.45f, 0.85f, fbm(tp * 42.0f)) * smoothstep(0.15f, 0.95f, normY);
-        float3 evergreenCol = lerp(float3(0.022f, 0.068f, 0.055f), float3(0.055f, 0.145f, 0.105f), normY * 0.7f);
-        evergreenCol = lerp(evergreenCol, float3(0.48f, 0.62f, 0.80f), branchSnow * 0.42f);
-        col = lerp(col, evergreenCol, tMask);
-
-        // Animated twinkling fairy light garlands spiraling up the tree!
-        float3 lightsAccum = float3(0.0f, 0.0f, 0.0f);
-        [unroll]
-        for (int b = 0; b < 22; ++b) {
-            float fb = (float)b;
-            float fracH = (fb + 0.6f) / 22.0f;
-            float by = 0.055f + fracH * (treeH - 0.085f);
-            float maxX = treeW * (1.0f - fracH * 0.85f) * 0.78f;
-            float bx = sin(fb * 2.15f + 0.5f) * maxX + treeSway * fracH * fracH;
-
-            float dBulb = length(tp - float2(bx, by));
-            float pulse = 0.52f + 0.48f * sin(time * (2.2f + hash11(fb * 7.1f) * 2.6f) + fb * 1.3f);
-
-            // Warm gold, crimson, emerald, sapphire & amber festive palette
-            int cIdx = b % 4;
-            float3 bulbCol = float3(1.0f, 0.78f, 0.28f); // warm gold
-            if (cIdx == 1) bulbCol = float3(1.0f, 0.22f, 0.20f); // ruby red
-            if (cIdx == 2) bulbCol = float3(0.24f, 0.95f, 0.52f); // festive emerald
-            if (cIdx == 3) bulbCol = float3(0.32f, 0.72f, 1.0f);  // ice sapphire
-
-            float core = exp(-dBulb * 155.0f) * 1.45f;
-            float halo = exp(-dBulb * 36.0f) * 0.26f;
-            lightsAccum += bulbCol * (core + halo) * pulse;
+        float2 chTop = cabinBase + (CAB_CHIMNEY + float2(0.0f, 0.020f)) * CAB_S;
+        float2 sq = gp - chTop;
+        if (sq.y > 0.0f && sq.y < 0.30f && sq.x > -0.36f && sq.x < 0.08f) {
+            float rise = sq.y;
+            float driftX = -(rise * 0.35f + rise * rise * 1.1f) * wind;
+            float w = 0.006f + rise * 0.22f;
+            float n = fbm3(float2((sq.x - driftX) * 16.0f - time * 0.08f, rise * 9.0f - time * 0.50f));
+            float shape = smoothstep(w, 0.0f, abs(sq.x - driftX));
+            float dens = shape * smoothstep(0.22f, 0.70f, n) * smoothstep(0.30f, 0.03f, rise) * smoothstep(0.0f, 0.012f, rise);
+            float3 smoke = lerp(float3(0.15f, 0.18f, 0.26f), float3(0.30f, 0.35f, 0.48f), n);
+            col = lerp(col, smoke, dens * 0.42f);
         }
-        col += lightsAccum;
-
-        // Radiant Golden Christmas Star Topper with pulsing star-rays!
-        float2 starPos = float2(treeSway, treeH + 0.012f);
-        float2 sp = tp - starPos;
-        float starDist = length(sp);
-        float starPulse = 0.85f + 0.15f * sin(time * 3.2f);
-        float starCore = exp(-starDist * 75.0f) * 1.8f;
-        float starHalo = exp(-starDist * 16.0f) * 0.48f;
-        float starRays = exp(-abs(sp.x) * 120.0f) * exp(-abs(sp.y) * 18.0f)
-                       + exp(-abs(sp.y) * 120.0f) * exp(-abs(sp.x) * 18.0f);
-        float diagA = (sp.x + sp.y) * 0.7071f;
-        float diagB = (sp.x - sp.y) * 0.7071f;
-        starRays += (exp(-abs(diagA) * 140.0f) * exp(-abs(diagB) * 28.0f)
-                   + exp(-abs(diagB) * 140.0f) * exp(-abs(diagA) * 28.0f)) * 0.55f;
-
-        col += float3(1.0f, 0.86f, 0.42f) * (starCore + starHalo + starRays * 0.65f) * starPulse;
     }
 
-    // =========================================================================
-    // 5. FROZEN POND WITH SHIMMERING LIGHT REFLECTIONS (BOTTOM FOREGROUND)
-    // =========================================================================
-    float pondEdge = 0.115f + 0.018f * sin(midP.x * 4.2f - 0.5f) - abs(midP.x) * 0.05f;
-    float pondMask = smoothstep(pondEdge + 0.008f, pondEdge - 0.008f, midP.y) * smoothstep(0.68f, 0.35f, abs(midP.x));
-    if (pondMask > 0.001f) {
-        float ripple = fbm(float2(midP.x * 16.0f, midP.y * 55.0f + time * 0.25f));
-        float3 iceBase = float3(0.05f, 0.11f, 0.22f) + float3(0.08f, 0.14f, 0.24f) * ripple;
+    col = drawCabin((gp - cabinBase) / CAB_S, aa / CAB_S, flicker, col);
+    col = drawChristmasTree(gp - treeBase, aa, px, sin(time * 0.9f) * 0.004f * wind, col);
 
-        // Shimmering vertical light reflections of Christmas tree, cabin & moon on the frozen ice!
-        float reflTree  = exp(-abs(midP.x - treePos.x + (ripple - 0.5f) * 0.06f) * 14.0f) * smoothstep(0.0f, pondEdge, midP.y);
-        float reflCabin = exp(-abs(midP.x - cabinPos.x + (ripple - 0.5f) * 0.05f) * 15.0f) * smoothstep(0.0f, pondEdge, midP.y);
-        float reflMoon  = exp(-abs(midP.x - moonPos.x + (ripple - 0.5f) * 0.07f) * 9.0f);
-
-        iceBase += float3(0.95f, 0.68f, 0.28f) * reflTree  * (0.35f + 0.25f * ripple);
-        iceBase += float3(1.00f, 0.56f, 0.18f) * reflCabin * (0.40f + 0.20f * ripple) * hearthFlicker;
-        iceBase += float3(0.55f, 0.72f, 0.96f) * reflMoon  * 0.28f;
-
-        col = lerp(col, iceBase, pondMask * 0.82f);
+    // Snow mound around the tree trunk.
+    {
+        float2 mq = (gp - treeBase) * float2(1.0f, 3.4f);
+        float mound = smoothstep(aa * 2.0f, -aa * 2.0f, length(mq) - 0.026f - 0.004f * noise1(gp.x * 150.0f))
+                    * step(gp.y, treeBase.y + 0.004f);
+        col = lerp(col, lerp(SNOW_SHADE, SNOW_LIT, 0.45f) + WARM * 0.10f, mound * 0.85f);
     }
 
-    // =========================================================================
-    // 6. FOREGROUND FRAMING PINE SILHOUETTES (LEFT & RIGHT COZY DEPTH)
-    // =========================================================================
-    float2 fgP = p + mOff * float2(0.13f, 0.045f);
-    float fgSway = sin(time * 1.25f + 0.8f) * 0.010f * windGust;
-    float fgTrees = 0.0f;
-    fgTrees = max(fgTrees, pineTreeMask(fgP - float2(-0.48f * aspect, -0.04f), 0.56f, 0.22f, fgSway));
-    fgTrees = max(fgTrees, pineTreeMask(fgP - float2(-0.37f * aspect, -0.05f), 0.36f, 0.14f, fgSway * 0.8f));
-    fgTrees = max(fgTrees, pineTreeMask(fgP - float2( 0.49f * aspect, -0.04f), 0.58f, 0.23f, fgSway * 1.1f));
-    fgTrees = max(fgTrees, pineTreeMask(fgP - float2( 0.39f * aspect, -0.06f), 0.34f, 0.13f, fgSway * 0.7f));
-    col = lerp(col, float3(0.010f, 0.022f, 0.045f), fgTrees * 0.94f);
+    // ------------------------------------------------- foreground drift
+    float2 fp = p + m * 0.065f;
+    float fgL = foregroundLine(fp.x);
+    if (fp.y < fgL + aa) {
+        float below = fgL - fp.y;
+        float slope = (foregroundLine(fp.x + 0.004f) - foregroundLine(fp.x - 0.004f)) / 0.008f;
+        float body = noise2(float2(fp.x * 6.0f, fp.y * 18.0f));
+        float facing = saturate(0.55f - slope * 1.2f);
+        float3 c = lerp(SNOW_SHADE * 0.55f, SNOW_LIT * 0.62f, saturate(0.15f + 0.40f * facing + 0.25f * body - below * 3.0f));
+        c += SNOW_LIT * 0.45f * exp(-below * 75.0f) * (0.4f + 0.6f * facing);
+        c += float3(0.80f, 0.90f, 1.0f) * sparkle(fp, 95.0f, 0.975f, px) * 1.3f;
+        col = lerp(col, c, smoothstep(aa, -aa, fp.y - fgL));
+    }
 
-    // =========================================================================
-    // 7. 5-LAYER VOLUMETRIC PARALLAX SNOWFALL (CRISP FAR -> DREAMY BOKEH NEAR!)
-    // =========================================================================
-    float2 snowP1 = p + mOff * float2(0.04f, 0.02f);
-    float2 snowP2 = p + mOff * float2(0.07f, 0.03f);
-    float2 snowP3 = p + mOff * float2(0.11f, 0.05f);
-    float2 snowP4 = p + mOff * float2(0.16f, 0.07f);
-    float2 snowP5 = p + mOff * float2(0.22f, 0.10f);
+    // --------------------------------------------- framing foreground pines
+    {
+        float2 fr = p + m * 0.090f;
+        float edgeL = -0.5f * aspect;
+        float edgeR = 0.5f * aspect;
+        float sway = sin(time * 0.55f + 0.8f) * 0.010f * wind;
+        float sA, sB, sC;
+        float2 qA = fr - float2(edgeL + 0.035f, -0.06f);
+        float2 qB = fr - float2(edgeL + 0.190f, -0.05f);
+        float2 qC = fr - float2(edgeR - 0.040f, -0.07f);
+        qA.x -= sway * pow(saturate(qA.y / 0.74f), 2.0f);
+        qB.x -= sway * 0.8f * pow(saturate(qB.y / 0.44f), 2.0f);
+        qC.x -= sway * 1.1f * pow(saturate(qC.y / 0.66f), 2.0f);
+        float cA = spruce(qA, 0.74f, 0.19f, 0.81f, aa * 1.5f, sA);
+        float cB = spruce(qB, 0.44f, 0.12f, 0.23f, aa * 1.5f, sB);
+        float cC = spruce(qC, 0.66f, 0.17f, 0.57f, aa * 1.5f, sC);
+        float3 dark = float3(0.006f, 0.011f, 0.016f);
+        float3 lit = float3(0.19f, 0.25f, 0.39f);
+        col = lerp(col, lerp(dark, lit * lerp(0.45f, 1.0f, step(0.0f, qB.x)), sB * 0.85f), cB);
+        col = lerp(col, lerp(dark, lit * lerp(0.45f, 1.0f, step(0.0f, qA.x)), sA * 0.85f), cA);
+        col = lerp(col, lerp(dark, lit * lerp(0.45f, 1.0f, step(0.0f, qC.x)), sC * 0.85f), cC);
+    }
 
-    float sFar1 = snowBokehLayer(snowP1, 24.0f, 0.65f, 0.24f, 0.04f, 0.60f, time, 11.3f);
-    float sFar2 = snowBokehLayer(snowP2, 16.0f, 0.95f, 0.36f, 0.05f, 0.72f, time, 37.9f);
-    float sMid  = snowBokehLayer(snowP3, 10.5f, 1.35f, 0.54f, 0.06f, 0.85f, time, 71.5f);
-    float sNear = snowBokehLayer(snowP4,  6.2f, 1.85f, 0.78f, 0.10f, 1.05f, time, 113.1f);
-    float sLens = snowBokehLayer(snowP5,  3.6f, 2.35f, 1.05f, 0.16f, 1.30f, time, 197.7f);
+    // ------------------------------------------------------ falling snow
+    float3 flake = float3(0.70f, 0.78f, 0.95f);
+    col += flake * snowfall(p + m * 0.020f, 62.0f, 2.6f, 0.9f * wind, 0.9f, 0.30f, 1.3f, px) * 0.30f;
+    col += flake * snowfall(p + m * 0.050f, 26.0f, 2.1f, 0.7f * wind, 1.6f, 0.28f, 7.9f, px) * 0.55f;
+    float nearFlake = snowfall(p + m * 0.100f, 10.0f, 1.5f, 0.5f * wind, 3.2f, 0.20f, 3.7f, px);
+    col = lerp(col, flake * 1.1f, nearFlake * 0.85f);
 
-    // Snowflakes pick up warm golden light when drifting near the Christmas tree & cabin!
-    float warmZone = saturate(
-        exp(-length((p - float2(treePos.x, treePos.y + 0.15f)) * 2.6f)) * 0.9f
-      + exp(-length((p - float2(cabinPos.x, cabinPos.y + 0.08f)) * 2.8f)) * 0.85f
-    );
-    float3 snowCool = float3(0.84f, 0.92f, 1.00f);
-    float3 snowWarm = float3(1.00f, 0.88f, 0.68f);
-    float3 snowTint = lerp(snowCool, snowWarm, warmZone * 0.65f);
+    // ----------------------------------------------------- grade & output
+    float2 vq = (uv - 0.5f) * float2(aspect * 0.62f, 1.0f);
+    col *= lerp(0.62f, 1.0f, smoothstep(0.95f, 0.25f, length(vq)));
 
-    col += snowCool * sFar1 * 0.32f;
-    col += snowCool * sFar2 * 0.44f;
-    col += snowTint * sMid  * 0.58f;
-    col += snowTint * sNear * 0.52f;
-    col += snowTint * sLens * 0.32f; // soft foreground camera-lens bokeh flakes
-
-    // =========================================================================
-    // 8. COZY CINEMATIC VIGNETTE & ACES FILMIC TONE MAPPING
-    // =========================================================================
-    float vignette = 1.0f - dot((uv - 0.5f) * 1.15f, (uv - 0.5f) * 1.15f);
-    col *= saturate(vignette + 0.38f);
-
-    // ACES filmic tone mapping (keeps golden lights glowing warmly without harsh clipping)
-    col = (col * (2.51f * col + 0.03f)) / (col * (2.43f * col + 0.59f) + 0.14f);
-    col = pow(saturate(col), 1.0f / 2.2f);
-
+    col = acesFilm(col * 1.10f);
+    col = pow(col, 1.0f / 2.2f);
+    col += (hash21(input.position.xy) - 0.5f) / 255.0f;
     return float4(col, 1.0f);
 }

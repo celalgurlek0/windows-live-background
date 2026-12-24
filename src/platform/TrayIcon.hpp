@@ -13,6 +13,7 @@ enum class TrayCommand {
     SelectPreset1,
     SelectPreset2,
     SelectPreset3,
+    SelectPreset4,
     ReloadShader,
     Exit,
 };

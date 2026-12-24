@@ -26,6 +26,7 @@ constexpr UINT kCmdPreset0 = 1010;
 constexpr UINT kCmdPreset1 = 1011;
 constexpr UINT kCmdPreset2 = 1012;
 constexpr UINT kCmdPreset3 = 1013;
+constexpr UINT kCmdPreset4 = 1014;
 constexpr UINT kCmdReloadShader = 1020;
 constexpr UINT kCmdExit = 1099;
 
@@ -202,6 +203,12 @@ struct TrayIcon::Impl {
             kCmdPreset3,
             L"Efekt: Silk Waves"
         );
+        AppendMenuW(
+            menu,
+            MF_STRING | (state.activePreset == 4 ? MF_CHECKED : MF_UNCHECKED),
+            kCmdPreset4,
+            L"Efekt: Noel Kulübesi"
+        );
         AppendMenuW(menu, MF_STRING, kCmdReloadShader, L"Shader'ı Yeniden Yükle");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, kCmdExit, L"Çıkış");
@@ -245,6 +252,9 @@ struct TrayIcon::Impl {
                 break;
             case kCmdPreset2:
                 onCommand(TrayCommand::SelectPreset2);
+                break;
+            case kCmdPreset4:
+                onCommand(TrayCommand::SelectPreset4);
                 break;
             case kCmdPreset3:
                 onCommand(TrayCommand::SelectPreset3);

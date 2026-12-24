@@ -19,13 +19,16 @@ namespace {
 struct ShaderPreset {
     const wchar_t* displayName;
     const wchar_t* fileName;
+    const wchar_t* imageFile = nullptr;  // optional background image in assets/ (t0)
+    const wchar_t* effectFile = nullptr; // optional effect map in assets/ (t1)
 };
 
-constexpr std::array<ShaderPreset, 4> kShaderPresets = {{
+constexpr std::array<ShaderPreset, 5> kShaderPresets = {{
     { L"Noel Gecesi", L"christmas.hlsl" },
     { L"Aurora",      L"aurora.hlsl" },
     { L"Nebula",      L"nebula.hlsl" },
     { L"Silk Waves",  L"waves.hlsl" },
+    { L"Noel Kulübesi", L"cozy_cabin.hlsl", L"cozy_cabin.png", L"cozy_cabin_fx.png" },
 }};
 
 struct AppState {
@@ -74,18 +77,22 @@ std::wstring getExecutableDirectory() {
     return std::filesystem::path(buffer).parent_path().wstring();
 }
 
-std::wstring resolveShaderPath(const wchar_t* fileName) {
+std::wstring resolveDataPath(const wchar_t* folder, const wchar_t* fileName) {
     namespace fs = std::filesystem;
 
-    // Check working directory first so editing shaders/*.hlsl + pressing R hot-reloads immediately.
-    const fs::path cwdPath = fs::current_path() / L"shaders" / fileName;
+    // Check working directory first so edited shaders/images reload immediately.
+    const fs::path cwdPath = fs::current_path() / folder / fileName;
     if (fs::exists(cwdPath)) {
         return cwdPath.wstring();
     }
 
-    // Fallback to shaders copied next to the executable.
-    const fs::path exePath = fs::path(getExecutableDirectory()) / L"shaders" / fileName;
+    // Fallback to the copies next to the executable.
+    const fs::path exePath = fs::path(getExecutableDirectory()) / folder / fileName;
     return exePath.wstring();
+}
+
+std::wstring resolveShaderPath(const wchar_t* fileName) {
+    return resolveDataPath(L"shaders", fileName);
 }
 
 void updateWindowTitle(HWND hwnd, const AppState& state) {
@@ -103,6 +110,14 @@ bool applyShaderPreset(HWND hwnd, AppState& state, std::size_t presetIndex) {
     }
 
     const auto& preset = kShaderPresets[presetIndex];
+    state.renderer->clearImage();
+    if (preset.imageFile && !state.renderer->loadImage(resolveDataPath(L"assets", preset.imageFile), 0)) {
+        return false;
+    }
+    if (preset.effectFile && !state.renderer->loadImage(resolveDataPath(L"assets", preset.effectFile), 1)) {
+        return false;
+    }
+
     const std::wstring path = resolveShaderPath(preset.fileName);
     if (state.renderer->loadShader(path)) {
         state.currentPreset = presetIndex;
@@ -325,8 +340,8 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    if (!applyShaderPreset(hwnd, appState, 0)) {
-        // Fallback to procedural Aurora if the 4K image file is missing.
+    // Start with the cabin image; fall back to the procedural scenes if it is missing.
+    if (!applyShaderPreset(hwnd, appState, 4) && !applyShaderPreset(hwnd, appState, 0)) {
         if (!applyShaderPreset(hwnd, appState, 1)) {
             MessageBoxW(
                 hwnd,
@@ -367,6 +382,9 @@ int main(int argc, char* argv[]) {
                     break;
                 case platform::TrayCommand::SelectPreset2:
                     applyShaderPreset(hwnd, appState, 2);
+                    break;
+                case platform::TrayCommand::SelectPreset4:
+                    applyShaderPreset(hwnd, appState, 4);
                     break;
                 case platform::TrayCommand::SelectPreset3:
                     applyShaderPreset(hwnd, appState, 3);

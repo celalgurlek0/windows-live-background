@@ -1,10 +1,12 @@
 #include "graphics/Renderer.hpp"
 
 #include <d3dcompiler.h>
+#include <wincodec.h>
 
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <vector>
 
 namespace graphics {
 
@@ -203,6 +205,100 @@ bool Renderer::loadShader(const std::wstring& shaderPath) {
     return true;
 }
 
+bool Renderer::loadImage(const std::wstring& imagePath, UINT slot) {
+    if (!device || !context || slot >= kImageSlots) {
+        return false;
+    }
+
+    // WIC needs COM on this thread; balance the call only if we initialized it here.
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool coInitialized = SUCCEEDED(coHr);
+
+    UINT width = 0;
+    UINT height = 0;
+    std::vector<BYTE> pixels;
+    {
+        Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+        Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+        Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+        Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+        HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+        if (SUCCEEDED(hr)) {
+            hr = factory->CreateDecoderFromFilename(imagePath.c_str(), nullptr, GENERIC_READ,
+                                                    WICDecodeMetadataCacheOnDemand, &decoder);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = decoder->GetFrame(0, &frame);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = factory->CreateFormatConverter(&converter);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
+                                       nullptr, 0.0, WICBitmapPaletteTypeCustom);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = converter->GetSize(&width, &height);
+        }
+        if (SUCCEEDED(hr) && width > 0 && height > 0) {
+            pixels.resize(static_cast<size_t>(width) * height * 4);
+            hr = converter->CopyPixels(nullptr, width * 4, static_cast<UINT>(pixels.size()), pixels.data());
+        }
+        if (FAILED(hr) || pixels.empty()) {
+            pixels.clear();
+            std::wcerr << L"[Image Load Error] " << imagePath << L" (HRESULT=0x" << std::hex << hr << std::dec << L")\n";
+        }
+    }
+    if (coInitialized) {
+        CoUninitialize();
+    }
+    if (pixels.empty()) {
+        return false;
+    }
+
+    // Full mip chain so the image stays crisp when scaled down to the screen.
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 0;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf())) ||
+        FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf()))) {
+        return false;
+    }
+    context->UpdateSubresource(texture.Get(), 0, nullptr, pixels.data(), width * 4, 0);
+    context->GenerateMips(view.Get());
+
+    if (!imageSampler) {
+        D3D11_SAMPLER_DESC sd{};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        if (FAILED(device->CreateSamplerState(&sd, imageSampler.GetAddressOf()))) {
+            return false;
+        }
+    }
+
+    imageViews[slot] = std::move(view);
+    return true;
+}
+
+void Renderer::clearImage() {
+    for (auto& view : imageViews) {
+        view.Reset();
+    }
+}
+
 void Renderer::resize(UINT width, UINT height) {
     if (!swapChain || !device || !context || width == 0 || height == 0) {
         return;
@@ -271,6 +367,10 @@ void Renderer::render(float elapsedSeconds, float deltaSeconds) {
         context->VSSetShader(vertexShader.Get(), nullptr, 0);
         context->PSSetShader(pixelShader.Get(), nullptr, 0);
         context->PSSetConstantBuffers(0, 1, &cb);
+        ID3D11ShaderResourceView* srvs[kImageSlots] = { imageViews[0].Get(), imageViews[1].Get() };
+        ID3D11SamplerState* sampler = imageSampler.Get();
+        context->PSSetShaderResources(0, kImageSlots, srvs);
+        context->PSSetSamplers(0, 1, &sampler);
         context->Draw(3, 0);
     }
 
@@ -281,6 +381,10 @@ void Renderer::shutdown() {
     if (context) {
         context->ClearState();
     }
+    for (auto& view : imageViews) {
+        view.Reset();
+    }
+    imageSampler.Reset();
     constantBuffer.Reset();
     pixelShader.Reset();
     vertexShader.Reset();
