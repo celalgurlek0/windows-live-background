@@ -108,10 +108,8 @@ bool Renderer::initialize(HWND windowHandle) {
         );
     };
 
-    // Prefer modern Windows 10/11 Flip Discard model; fallback cleanly if unavailable.
     HRESULT hr = tryCreate(DXGI_SWAP_EFFECT_FLIP_DISCARD, 2, createFlags);
     if (FAILED(hr) && (createFlags & D3D11_CREATE_DEVICE_DEBUG) != 0) {
-        // Retry without debug layer if Graphics Tools optional feature is not installed.
         createFlags &= ~D3D11_CREATE_DEVICE_DEBUG;
         hr = tryCreate(DXGI_SWAP_EFFECT_FLIP_DISCARD, 2, createFlags);
     }
@@ -200,7 +198,6 @@ bool Renderer::loadShader(const std::wstring& shaderPath) {
         return false;
     }
 
-    // Atomic swap: if compilation failed above, the previous working shader stays active.
     vertexShader = std::move(newVS);
     pixelShader = std::move(newPS);
     return true;
@@ -232,7 +229,7 @@ void Renderer::render(float elapsedSeconds, float deltaSeconds) {
     }
 
     const float clampedDt = std::clamp(deltaSeconds, 0.0f, 0.1f);
-    const float alpha = 1.0f - std::exp(-clampedDt * 6.0f);
+    const float alpha = 1.0f - std::exp(-clampedDt * 5.0f);
     smoothMouseX += (targetMouseX - smoothMouseX) * alpha;
     smoothMouseY += (targetMouseY - smoothMouseY) * alpha;
 

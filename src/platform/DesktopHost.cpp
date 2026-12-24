@@ -10,7 +10,6 @@
 
 #include <cwchar>
 #include <iostream>
-#include <vector>
 
 namespace platform {
 
@@ -60,31 +59,6 @@ void refreshDesktopWindows(const DesktopProbeResult& probe) {
     redraw(probe.progman);
 }
 
-struct MonitorOcclusionInfo {
-    RECT monitorRect{};
-    RECT workRect{};
-    bool covered = false;
-};
-
-struct OcclusionScanContext {
-    HWND ownWindow = nullptr;
-    DWORD ownPid = 0;
-    std::vector<MonitorOcclusionInfo> monitors;
-    bool fullscreenDetected = false;
-};
-
-BOOL CALLBACK collectMonitorsCallback(HMONITOR hMonitor, HDC, LPRECT, LPARAM lParam) {
-    auto* monitors = reinterpret_cast<std::vector<MonitorOcclusionInfo>*>(lParam);
-    MONITORINFO mi{ sizeof(MONITORINFO) };
-    if (GetMonitorInfoW(hMonitor, &mi)) {
-        MonitorOcclusionInfo entry{};
-        entry.monitorRect = mi.rcMonitor;
-        entry.workRect = mi.rcWork;
-        monitors->push_back(entry);
-    }
-    return TRUE;
-}
-
 bool isShellDesktopClass(const wchar_t* className) {
     return std::wcscmp(className, L"Progman") == 0
         || std::wcscmp(className, L"WorkerW") == 0
@@ -92,6 +66,7 @@ bool isShellDesktopClass(const wchar_t* className) {
         || std::wcscmp(className, L"Shell_SecondaryTrayWnd") == 0
         || std::wcscmp(className, L"NotifyIconOverflowWindow") == 0
         || std::wcscmp(className, L"TopLevelWindowForOverflowXamlIsland") == 0
+        || std::wcscmp(className, L"XamlExplorerHostIslandWindow") == 0
         || std::wcscmp(className, L"Windows.UI.Core.CoreWindow") == 0;
 }
 
@@ -115,76 +90,6 @@ bool rectCoversTarget(const RECT& outer, const RECT& target, int tolerancePx) {
         && outer.top <= target.top + tolerancePx
         && outer.right >= target.right - tolerancePx
         && outer.bottom >= target.bottom - tolerancePx;
-}
-
-BOOL CALLBACK scanOcclusionCallback(HWND hwnd, LPARAM lParam) {
-    auto* ctx = reinterpret_cast<OcclusionScanContext*>(lParam);
-    if (!hwnd || hwnd == ctx->ownWindow) {
-        return TRUE;
-    }
-
-    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
-        return TRUE;
-    }
-
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (pid == ctx->ownPid) {
-        return TRUE;
-    }
-
-    const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if ((exStyle & WS_EX_TOOLWINDOW) != 0) {
-        return TRUE;
-    }
-
-    // Ignore fully transparent overlay windows.
-    if ((exStyle & WS_EX_LAYERED) != 0) {
-        BYTE alpha = 255;
-        DWORD flags = 0;
-        if (GetLayeredWindowAttributes(hwnd, nullptr, &alpha, &flags) &&
-            (flags & LWA_ALPHA) != 0 && alpha < 220) {
-            return TRUE;
-        }
-    }
-
-    if (isWindowCloaked(hwnd)) {
-        return TRUE;
-    }
-
-    wchar_t className[64] = {};
-    if (GetClassNameW(hwnd, className, ARRAYSIZE(className)) > 0 && isShellDesktopClass(className)) {
-        return TRUE;
-    }
-
-    RECT winRect{};
-    if (!getVisualWindowRect(hwnd, winRect)) {
-        return TRUE;
-    }
-
-    if (winRect.right <= winRect.left || winRect.bottom <= winRect.top) {
-        return TRUE;
-    }
-
-    bool allCovered = true;
-    for (auto& mon : ctx->monitors) {
-        // Fullscreen app or borderless game on any monitor -> pause immediately for GPU/FPS.
-        if (rectCoversTarget(winRect, mon.monitorRect, 4)) {
-            ctx->fullscreenDetected = true;
-            return FALSE;
-        }
-
-        // Maximized / full-work-area window covering this monitor.
-        if (rectCoversTarget(winRect, mon.workRect, 8)) {
-            mon.covered = true;
-        }
-
-        if (!mon.covered) {
-            allCovered = false;
-        }
-    }
-
-    return allCovered ? FALSE : TRUE;
 }
 
 } // namespace
@@ -242,7 +147,6 @@ DesktopProbeResult probeDesktopLayers() {
         return info;
     }
 
-    // Request Explorer to spawn the wallpaper WorkerW layer if not already present.
     DWORD_PTR msgResult = 0;
     SendMessageTimeoutW(
         progman,
@@ -310,7 +214,6 @@ bool attachToDesktop(std::uintptr_t windowHandle, DesktopAttachment& state) {
         return false;
     }
 
-    // Save current preview window state so we can restore it cleanly later.
     state.savedStyle = GetWindowLongPtrW(hwnd, GWL_STYLE);
     state.savedExStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
 
@@ -322,7 +225,6 @@ bool attachToDesktop(std::uintptr_t windowHandle, DesktopAttachment& state) {
         state.savedHeight = currentRect.bottom - currentRect.top;
     }
 
-    // Map full virtual desktop screen coordinates into the parent's client coordinates.
     RECT desktopRect{
         probe.virtualX,
         probe.virtualY,
@@ -334,7 +236,6 @@ bool attachToDesktop(std::uintptr_t windowHandle, DesktopAttachment& state) {
     const int width = desktopRect.right - desktopRect.left;
     const int height = desktopRect.bottom - desktopRect.top;
 
-    // Strip caption/borders, make it a non-activating child window hidden from Alt+Tab & taskbar.
     LONG_PTR newStyle = state.savedStyle;
     newStyle &= ~(WS_OVERLAPPEDWINDOW | WS_POPUP | WS_BORDER | WS_DLGFRAME | WS_THICKFRAME);
     newStyle |= (WS_CHILD | WS_VISIBLE);
@@ -415,7 +316,6 @@ void detachFromDesktop(std::uintptr_t windowHandle, DesktopAttachment& state, bo
     state.attached = false;
     state.hostWindow = 0;
 
-    // Repaint Explorer desktop layers so the original Windows wallpaper reappears cleanly.
     const DesktopProbeResult probe = probeDesktopLayers();
     refreshDesktopWindows(probe);
 
@@ -423,39 +323,65 @@ void detachFromDesktop(std::uintptr_t windowHandle, DesktopAttachment& state, bo
 }
 
 bool shouldAutoPauseDesktop(std::uintptr_t ownWindowHandle) {
-    // 1. Fast OS-level check for exclusive fullscreen Direct3D games, screen saver, or lock screen.
+    // 1. Exclusive Direct3D fullscreen game, screen saver, or lock screen.
     QUERY_USER_NOTIFICATION_STATE notifyState = QUNS_ACCEPTS_NOTIFICATIONS;
     if (SUCCEEDED(SHQueryUserNotificationState(&notifyState))) {
-        if (notifyState == QUNS_NOT_PRESENT
-            || notifyState == QUNS_BUSY
-            || notifyState == QUNS_RUNNING_D3D_FULL_SCREEN) {
+        if (notifyState == QUNS_NOT_PRESENT || notifyState == QUNS_RUNNING_D3D_FULL_SCREEN) {
             return true;
         }
     }
 
-    // 2. Check monitor coverage by visible, non-cloaked app windows (borderless fullscreen / maximized).
-    OcclusionScanContext ctx{};
-    ctx.ownWindow = reinterpret_cast<HWND>(ownWindowHandle);
-    ctx.ownPid = GetCurrentProcessId();
-
-    EnumDisplayMonitors(nullptr, nullptr, collectMonitorsCallback, reinterpret_cast<LPARAM>(&ctx.monitors));
-    if (ctx.monitors.empty()) {
+    // 2. Fast O(1) check on ONLY the active foreground window (zero EnumWindows stutter, Win+D safe).
+    HWND fg = GetForegroundWindow();
+    HWND own = reinterpret_cast<HWND>(ownWindowHandle);
+    if (!fg || fg == own || !IsWindowVisible(fg) || IsIconic(fg)) {
         return false;
     }
 
-    EnumWindows(scanOcclusionCallback, reinterpret_cast<LPARAM>(&ctx));
+    DWORD fgPid = 0;
+    GetWindowThreadProcessId(fg, &fgPid);
+    if (fgPid == GetCurrentProcessId()) {
+        return false;
+    }
 
-    if (ctx.fullscreenDetected) {
+    wchar_t className[64] = {};
+    if (GetClassNameW(fg, className, ARRAYSIZE(className)) > 0 && isShellDesktopClass(className)) {
+        return false;
+    }
+
+    if (isWindowCloaked(fg)) {
+        return false;
+    }
+
+    const LONG_PTR exStyle = GetWindowLongPtrW(fg, GWL_EXSTYLE);
+    if ((exStyle & WS_EX_TOOLWINDOW) != 0) {
+        return false;
+    }
+
+    RECT fgRect{};
+    if (!getVisualWindowRect(fg, fgRect)) {
+        return false;
+    }
+
+    HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{ sizeof(MONITORINFO) };
+    if (!GetMonitorInfoW(mon, &mi)) {
+        return false;
+    }
+
+    // Borderless fullscreen game or video on any monitor -> pause immediately.
+    if (rectCoversTarget(fgRect, mi.rcMonitor, 4)) {
         return true;
     }
 
-    for (const auto& mon : ctx.monitors) {
-        if (!mon.covered) {
-            return false;
+    // On single-monitor setups, pause when the active app is maximized across the work area.
+    if (GetSystemMetrics(SM_CMONITORS) <= 1) {
+        if (IsZoomed(fg) || rectCoversTarget(fgRect, mi.rcWork, 8)) {
+            return true;
         }
     }
 
-    return true;
+    return false;
 }
 
 } // namespace platform

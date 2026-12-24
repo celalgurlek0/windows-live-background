@@ -21,10 +21,11 @@ struct ShaderPreset {
     const wchar_t* fileName;
 };
 
-constexpr std::array<ShaderPreset, 3> kShaderPresets = {{
-    { L"Aurora", L"aurora.hlsl" },
-    { L"Nebula", L"nebula.hlsl" },
-    { L"Silk Waves", L"waves.hlsl" },
+constexpr std::array<ShaderPreset, 4> kShaderPresets = {{
+    { L"Noel Gecesi", L"christmas.hlsl" },
+    { L"Aurora",      L"aurora.hlsl" },
+    { L"Nebula",      L"nebula.hlsl" },
+    { L"Silk Waves",  L"waves.hlsl" },
 }};
 
 struct AppState {
@@ -101,11 +102,12 @@ bool applyShaderPreset(HWND hwnd, AppState& state, std::size_t presetIndex) {
         return false;
     }
 
-    const std::wstring path = resolveShaderPath(kShaderPresets[presetIndex].fileName);
+    const auto& preset = kShaderPresets[presetIndex];
+    const std::wstring path = resolveShaderPath(preset.fileName);
     if (state.renderer->loadShader(path)) {
         state.currentPreset = presetIndex;
         updateWindowTitle(hwnd, state);
-        std::wcout << L"[Shader] Loaded: " << kShaderPresets[presetIndex].displayName
+        std::wcout << L"[Shader] Loaded: " << preset.displayName
                    << L" (" << path << L")\n";
         return true;
     }
@@ -324,12 +326,15 @@ int main(int argc, char* argv[]) {
     }
 
     if (!applyShaderPreset(hwnd, appState, 0)) {
-        MessageBoxW(
-            hwnd,
-            L"Başlangıç shader dosyası (shaders/aurora.hlsl) yüklenemedi!",
-            L"Desktop Engine",
-            MB_OK | MB_ICONWARNING
-        );
+        // Fallback to procedural Aurora if the 4K image file is missing.
+        if (!applyShaderPreset(hwnd, appState, 1)) {
+            MessageBoxW(
+                hwnd,
+                L"Başlangıç shader dosyası yüklenemedi!",
+                L"Desktop Engine",
+                MB_OK | MB_ICONWARNING
+            );
+        }
     }
 
     platform::TrayIcon trayIcon;
@@ -362,6 +367,9 @@ int main(int argc, char* argv[]) {
                     break;
                 case platform::TrayCommand::SelectPreset2:
                     applyShaderPreset(hwnd, appState, 2);
+                    break;
+                case platform::TrayCommand::SelectPreset3:
+                    applyShaderPreset(hwnd, appState, 3);
                     break;
                 case platform::TrayCommand::ReloadShader:
                     applyShaderPreset(hwnd, appState, appState.currentPreset);
@@ -413,7 +421,7 @@ int main(int argc, char* argv[]) {
 
         const auto loopNow = Clock::now();
         if (appState.desktop.attached && appState.autoPauseEnabled && !appState.isPaused) {
-            if (loopNow - lastOcclusionCheck >= std::chrono::milliseconds(250)) {
+            if (loopNow - lastOcclusionCheck >= std::chrono::milliseconds(500)) {
                 lastOcclusionCheck = loopNow;
                 const bool shouldPause = platform::shouldAutoPauseDesktop(
                     reinterpret_cast<std::uintptr_t>(hwnd)

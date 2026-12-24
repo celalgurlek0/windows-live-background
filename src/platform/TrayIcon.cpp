@@ -25,6 +25,7 @@ constexpr UINT kCmdToggleAutoPause = 1003;
 constexpr UINT kCmdPreset0 = 1010;
 constexpr UINT kCmdPreset1 = 1011;
 constexpr UINT kCmdPreset2 = 1012;
+constexpr UINT kCmdPreset3 = 1013;
 constexpr UINT kCmdReloadShader = 1020;
 constexpr UINT kCmdExit = 1099;
 
@@ -181,18 +182,24 @@ struct TrayIcon::Impl {
             menu,
             MF_STRING | (state.activePreset == 0 ? MF_CHECKED : MF_UNCHECKED),
             kCmdPreset0,
-            L"Efekt: Aurora"
+            L"Efekt: Noel Gecesi"
         );
         AppendMenuW(
             menu,
             MF_STRING | (state.activePreset == 1 ? MF_CHECKED : MF_UNCHECKED),
             kCmdPreset1,
-            L"Efekt: Nebula"
+            L"Efekt: Aurora"
         );
         AppendMenuW(
             menu,
             MF_STRING | (state.activePreset == 2 ? MF_CHECKED : MF_UNCHECKED),
             kCmdPreset2,
+            L"Efekt: Nebula"
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING | (state.activePreset == 3 ? MF_CHECKED : MF_UNCHECKED),
+            kCmdPreset3,
             L"Efekt: Silk Waves"
         );
         AppendMenuW(menu, MF_STRING, kCmdReloadShader, L"Shader'ı Yeniden Yükle");
@@ -238,6 +245,9 @@ struct TrayIcon::Impl {
                 break;
             case kCmdPreset2:
                 onCommand(TrayCommand::SelectPreset2);
+                break;
+            case kCmdPreset3:
+                onCommand(TrayCommand::SelectPreset3);
                 break;
             case kCmdReloadShader:
                 onCommand(TrayCommand::ReloadShader);
