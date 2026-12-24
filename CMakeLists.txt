@@ -7,14 +7,36 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_executable(desktop_engine
     src/main.cpp
+    src/platform/DesktopHost.hpp
     src/platform/DesktopHost.cpp
+    src/graphics/Renderer.hpp
     src/graphics/Renderer.cpp
 )
 
 target_include_directories(desktop_engine PRIVATE src)
+
+target_compile_definitions(desktop_engine PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    _WIN32_WINNT=0x0A00
+)
+
+if(MSVC)
+    target_compile_options(desktop_engine PRIVATE /utf-8 /W4)
+endif()
+
 target_link_libraries(desktop_engine PRIVATE
     user32
     d3d11
     dxgi
     d3dcompiler
+)
+
+add_custom_command(TARGET desktop_engine POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_SOURCE_DIR}/shaders"
+        "$<TARGET_FILE_DIR:desktop_engine>/shaders"
+    COMMENT "Copying HLSL shaders to output directory"
 )
