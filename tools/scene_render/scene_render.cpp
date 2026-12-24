@@ -538,6 +538,7 @@ int wmain(int argc, wchar_t** argv) {
             const double eta = elapsed / (pass + 1) * (s.spp - pass - 1);
             std::printf("  %3u%%  %u/%u spp  %.1f s elapsed, ~%.0f s left\n",
                         (pass + 1) * 100 / s.spp, pass + 1, s.spp, elapsed, eta);
+            std::fflush(stdout);
         }
     }
 

@@ -229,31 +229,91 @@ Surf getSurface(float3 p, float3 n, float mat)
         s.albedo = woodGrain(float2(p.x * 2.0, p.z * 60.0), float3(0.20, 0.10, 0.045) * (0.75 + 0.4 * var), var) * (0.4 + 0.6 * gap);
         s.spec = 0.02;
     }
-    else if (id == 3) // beams
+    else if (id == 3) // hand-hewn ceiling beams
     {
-        s.albedo = woodGrain(float2(p.x * 1.5, (p.y + p.z) * 40.0), float3(0.12, 0.06, 0.028), 3.0);
-        s.rough = 0.7;
+        float grain = fbm2(float2(p.x * 1.8, (p.y + p.z) * 32.0));
+        float fine = noise2(float2(p.x * 14.0, (p.y + p.z) * 110.0));
+        float3 beamCol = float3(0.115, 0.056, 0.026) * (0.70 + 0.42 * grain + 0.14 * (fine - 0.5));
+        s.albedo = beamCol;
+        s.rough = lerp(0.76, 0.56, grain);
+        s.spec = 0.028;
     }
-    else if (id == 4) // wall logs
+    else if (id == 4) // hand-peeled alpine cabin wall logs (cathedral grain, knots, checks, satin-matte wood)
     {
-        float along = (abs(n.x) > abs(n.z)) ? p.z : p.x;
-        float var = hash11(sub * 3.1 + 0.5);
-        float3 c = woodGrain(float2(along * 1.2, p.y * 45.0 + n.y * 3.0), LOG_COLOR * (0.75 + 0.45 * var), sub);
-        float crack = smoothstep(0.012, 0.0, abs(noise2(float2(along * 0.6, sub * 7.0)) - 0.5) * 0.08 + abs(n.y - 0.25) * 0.05);
-        s.albedo = c * (1.0 - 0.6 * crack);
-        s.spec = 0.035;
-        s.rough = 0.35;
+        bool isSide = (abs(n.x) > abs(n.z));
+        float wallId = isSide ? ((p.x < 0.0) ? 1.0 : 2.0) : 0.0;
+        float sWall = isSide ? (ROOM_X - abs(p.x)) : p.z;
+        float along = isSide ? p.z : p.x;
+        float yOff  = isSide ? (LOG_SP * 0.5) : 0.0;
+
+        float kLog, ycLog, rOuterLog;
+        LogEval lv = evalLogSurface(sWall, p.y, along, yOff, wallId, kLog, ycLog, rOuterLog);
+
+        // Natural per-log timber species & age tonal variation (honey pine, aged spruce, amber heartwood, cedar)
+        float v = lv.logVar;
+        float3 baseWood = (v < 0.25) ? float3(0.34, 0.175, 0.076)  // warm honey pine
+                        : (v < 0.50) ? float3(0.28, 0.142, 0.062)  // aged amber spruce
+                        : (v < 0.75) ? float3(0.38, 0.205, 0.092)  // pale golden heartwood
+                                     : float3(0.24, 0.120, 0.054); // deeper weathered cedar
+
+        // Macro mottling & fine longitudinal wood fibers
+        float mottle = fbm2(float2(along * 0.85 + v * 11.0, lv.theta * 2.0 + kLog * 3.7));
+        float fineFiber = noise2(float2(along * 16.0 + v * 7.0, lv.theta * 84.0 + kLog * 5.3));
+        float poreSpeck = noise2(float2(along * 38.0, lv.theta * 170.0));
+
+        // Stronger earlywood (warm golden) vs latewood (rich dark chestnut) cathedral ring contrast
+        float3 earlyCol = baseWood * (1.10 + 0.26 * (mottle - 0.5));
+        float3 lateCol  = baseWood * float3(0.48, 0.38, 0.30);
+        float3 c = lerp(earlyCol, lateCol, lv.latewood * 0.88);
+
+        // Subtle pale wood-shaving sheen on high drawknife facets + longitudinal fiber variation
+        c *= (0.94 + 0.12 * lv.hewnMask) * (0.85 + 0.26 * lv.fiber) * (0.90 + 0.20 * fineFiber) * (0.94 + 0.12 * poreSpeck);
+
+        // Warm compressed ring collar + dark resinous heartwood inside wood knots
+        c = lerp(c, baseWood * float3(0.68, 0.54, 0.40), lv.knotRim * 0.55);
+        float3 knotDark = baseWood * float3(0.22, 0.15, 0.11);
+        c = lerp(c, knotDark, lv.knotMask * 0.88);
+
+        // Subtle darkening where log undersides tuck tightly against the chinking seam
+        float seamAO = lerp(0.68, 1.0, smoothstep(1.25, 0.75, abs(lv.theta)));
+        c *= seamAO;
+
+        // Deep longitudinal drying checks (dark weathered rough fissure interior)
+        float3 checkCol = float3(0.028, 0.016, 0.009);
+        c = lerp(c, checkCol, lv.checkMask * 0.92);
+
+        s.albedo = c;
+
+        // Natural satin-matte hand-peeled wood roughness (zero plastic pipe glare, cleaner path tracing!)
+        float woodRough = lerp(0.72, 0.50, lv.latewood)
+                        + (1.0 - fineFiber) * 0.10
+                        + (mottle - 0.5) * 0.10
+                        - lv.knotMask * 0.10;
+        woodRough = lerp(saturate(woodRough), 0.96, lv.checkMask);
+        s.rough = clamp(woodRough, 0.40, 0.96);
+        s.spec = lerp(0.026 + 0.014 * lv.latewood + 0.012 * lv.knotMask, 0.010, lv.checkMask);
     }
-    else if (id == 5) // chinking
+    else if (id == 5) // hand-troweled sandy lime chinking between logs
     {
-        s.albedo = float3(0.50, 0.46, 0.40) * (0.8 + 0.35 * noise2(p.xy * 25.0 + p.z * 25.0));
-        s.rough = 0.95;
-        s.spec = 0.02;
+        float trowel = fbm2(float2((p.x + p.z) * 4.5, p.y * 16.0));
+        float sand = noise3(p * 150.0);
+        // Subtle crevice darkening near upper/lower log contact lines
+        float yMod = frac(p.y / LOG_SP);
+        float edgeShade = 0.80 + 0.20 * sin(yMod * PI);
+        float3 chinkCol = float3(0.48, 0.44, 0.375) * (0.84 + 0.26 * trowel) * (0.90 + 0.20 * sand) * edgeShade;
+        s.albedo = chinkCol;
+        s.rough = 0.96;
+        s.spec = 0.015;
     }
-    else if (id == 6) // window frame
+    else if (id == 6) // aged stained timber window frame (aligned plank grain)
     {
-        s.albedo = woodGrain(float2(p.x * 3.0 + p.y * 3.0, (p.x - p.y) * 40.0), float3(0.10, 0.05, 0.024), 5.0);
-        s.rough = 0.3;
+        float2 qWin = p.xy - WIN_C.xy;
+        bool isVert = (abs(qWin.x) > WIN_H.x - 0.03 && abs(qWin.y) < WIN_H.y + 0.02);
+        float2 gUv = isVert ? float2(p.y * 2.5, p.x * 48.0 + p.z * 25.0)
+                            : float2(p.x * 2.5, p.y * 48.0 + p.z * 25.0);
+        s.albedo = woodGrain(gUv, float3(0.135, 0.068, 0.032), 5.0);
+        s.rough = 0.44;
+        s.spec = 0.032;
     }
     else if (id == 7) // snow on the outer sill
     {
