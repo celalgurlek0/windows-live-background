@@ -34,6 +34,8 @@ struct AppState {
     std::size_t currentPreset = 0;
     bool isMinimized = false;
     bool isPaused = false;
+    bool autoPauseEnabled = true;
+    bool isAutoPaused = false;
 };
 
 std::atomic<HWND> g_mainWindow{ nullptr };
@@ -140,6 +142,7 @@ void toggleDesktopMode(HWND hwnd, AppState& state) {
             state.desktop,
             true
         );
+        state.isAutoPaused = false;
         if (state.renderer && state.renderer->initialize(hwnd)) {
             applyShaderPreset(hwnd, state, state.currentPreset);
         }
@@ -232,6 +235,19 @@ int main(int argc, char* argv[]) {
     }
 
     platform::setProcDpi();
+
+    platform::SingleInstanceGuard singleInstance(L"Local\\DesktopEngine_SingleInstance_Mutex");
+    if (!singleInstance.isPrimaryInstance()) {
+        std::cout << "[DesktopEngine] Uygulama zaten arka planda calisiyor.\n";
+        MessageBoxW(
+            nullptr,
+            L"Desktop Engine zaten çalışıyor.\nSağ alttaki ^ Sistem Tepsisi ikonundan yönetebilirsin.",
+            L"Desktop Engine",
+            MB_OK | MB_ICONINFORMATION
+        );
+        return 0;
+    }
+
     const auto info = platform::probeDesktopLayers();
 
     auto printHex = [](const char* label, std::uintptr_t handle) {
@@ -325,7 +341,18 @@ int main(int argc, char* argv[]) {
                     break;
                 case platform::TrayCommand::TogglePause:
                     appState.isPaused = !appState.isPaused;
+                    if (appState.isPaused) {
+                        appState.isAutoPaused = false;
+                    }
                     updateWindowTitle(hwnd, appState);
+                    break;
+                case platform::TrayCommand::ToggleAutoPause:
+                    appState.autoPauseEnabled = !appState.autoPauseEnabled;
+                    if (!appState.autoPauseEnabled) {
+                        appState.isAutoPaused = false;
+                    }
+                    std::cout << "[AutoPause] "
+                              << (appState.autoPauseEnabled ? "Acildi." : "Kapatildi.") << '\n';
                     break;
                 case platform::TrayCommand::SelectPreset0:
                     applyShaderPreset(hwnd, appState, 0);
@@ -348,6 +375,8 @@ int main(int argc, char* argv[]) {
             return {
                 appState.desktop.attached,
                 appState.isPaused,
+                appState.autoPauseEnabled,
+                appState.isAutoPaused,
                 appState.currentPreset
             };
         }
@@ -362,6 +391,7 @@ int main(int argc, char* argv[]) {
 
     using Clock = std::chrono::steady_clock;
     auto lastFrameTime = Clock::now();
+    auto lastOcclusionCheck = Clock::now() - std::chrono::milliseconds(500);
     float elapsedSeconds = 0.0f;
 
     MSG msg{};
@@ -381,8 +411,26 @@ int main(int argc, char* argv[]) {
             break;
         }
 
-        if (appState.isMinimized || appState.isPaused) {
-            Sleep(33);
+        const auto loopNow = Clock::now();
+        if (appState.desktop.attached && appState.autoPauseEnabled && !appState.isPaused) {
+            if (loopNow - lastOcclusionCheck >= std::chrono::milliseconds(250)) {
+                lastOcclusionCheck = loopNow;
+                const bool shouldPause = platform::shouldAutoPauseDesktop(
+                    reinterpret_cast<std::uintptr_t>(hwnd)
+                );
+                if (shouldPause != appState.isAutoPaused) {
+                    appState.isAutoPaused = shouldPause;
+                    std::cout << (shouldPause
+                        ? "[AutoPause] Ekran kapandi, GPU tasarrufu icin duraklatildi.\n"
+                        : "[AutoPause] Masaustu gorunur, devam ediliyor.\n");
+                }
+            }
+        } else if (appState.isAutoPaused) {
+            appState.isAutoPaused = false;
+        }
+
+        if (appState.isMinimized || appState.isPaused || appState.isAutoPaused) {
+            Sleep(50);
             lastFrameTime = Clock::now();
             continue;
         }

@@ -41,6 +41,22 @@ struct DesktopAttachment {
     int virtualY = 0;
 };
 
+// RAII guard ensuring only one instance of DesktopEngine runs per user session.
+class SingleInstanceGuard {
+public:
+    explicit SingleInstanceGuard(const wchar_t* mutexName);
+    ~SingleInstanceGuard();
+
+    SingleInstanceGuard(const SingleInstanceGuard&) = delete;
+    SingleInstanceGuard& operator=(const SingleInstanceGuard&) = delete;
+
+    bool isPrimaryInstance() const { return primary; }
+
+private:
+    void* mutexHandle = nullptr;
+    bool primary = false;
+};
+
 void setProcDpi();
 DesktopProbeResult probeDesktopLayers();
 const char* desktopLayoutName(DesktopLayout layout);
@@ -50,5 +66,9 @@ bool attachToDesktop(std::uintptr_t windowHandle, DesktopAttachment& state);
 
 // Cleanly detaches from desktop and refreshes Explorer wallpaper so no stale frame remains.
 void detachFromDesktop(std::uintptr_t windowHandle, DesktopAttachment& state, bool restorePreviewWindow);
+
+// Returns true when rendering should pause automatically (fullscreen game/app, all monitors
+// occluded by maximized windows, or lock screen / display off).
+bool shouldAutoPauseDesktop(std::uintptr_t ownWindowHandle);
 
 } // namespace platform

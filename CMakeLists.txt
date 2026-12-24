@@ -33,6 +33,7 @@ target_link_libraries(desktop_engine PRIVATE
     user32
     gdi32
     shell32
+    dwmapi
     d3d11
     dxgi
     d3dcompiler

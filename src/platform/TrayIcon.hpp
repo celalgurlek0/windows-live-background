@@ -8,6 +8,7 @@ namespace platform {
 enum class TrayCommand {
     ToggleDesktop,
     TogglePause,
+    ToggleAutoPause,
     SelectPreset0,
     SelectPreset1,
     SelectPreset2,
@@ -18,6 +19,8 @@ enum class TrayCommand {
 struct TrayMenuState {
     bool isAttachedToDesktop = false;
     bool isPaused = false;
+    bool autoPauseEnabled = true;
+    bool isAutoPaused = false;
     std::size_t activePreset = 0;
 };
 
