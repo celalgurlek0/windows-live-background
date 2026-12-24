@@ -9,10 +9,14 @@ add_executable(desktop_engine
     src/main.cpp
     src/platform/DesktopHost.hpp
     src/platform/DesktopHost.cpp
+    src/platform/DesktopInput.hpp
+    src/platform/DesktopInput.cpp
     src/platform/TrayIcon.hpp
     src/platform/TrayIcon.cpp
     src/graphics/Renderer.hpp
     src/graphics/Renderer.cpp
+    src/scenes/CozyCabinController.hpp
+    src/scenes/CozyCabinController.cpp
 )
 
 target_include_directories(desktop_engine PRIVATE src)

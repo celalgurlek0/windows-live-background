@@ -22,6 +22,7 @@ constexpr UINT kWmTrayIcon = WM_APP + 1;
 constexpr UINT kCmdToggleDesktop = 1001;
 constexpr UINT kCmdTogglePause = 1002;
 constexpr UINT kCmdToggleAutoPause = 1003;
+constexpr UINT kCmdToggleInteractive = 1004;
 constexpr UINT kCmdPreset0 = 1010;
 constexpr UINT kCmdPreset1 = 1011;
 constexpr UINT kCmdPreset2 = 1012;
@@ -177,6 +178,12 @@ struct TrayIcon::Impl {
             kCmdToggleAutoPause,
             state.isAutoPaused ? L"Otomatik Duraklatma (Şu An Duraklatıldı)" : L"Otomatik Duraklatma"
         );
+        AppendMenuW(
+            menu,
+            MF_STRING | (state.interactiveEnabled ? MF_CHECKED : MF_UNCHECKED),
+            kCmdToggleInteractive,
+            L"Etkileşimli Mod (Pencere, Şömine, Ağaç, Mum)"
+        );
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
         AppendMenuW(
@@ -243,6 +250,9 @@ struct TrayIcon::Impl {
                 break;
             case kCmdToggleAutoPause:
                 onCommand(TrayCommand::ToggleAutoPause);
+                break;
+            case kCmdToggleInteractive:
+                onCommand(TrayCommand::ToggleInteractive);
                 break;
             case kCmdPreset0:
                 onCommand(TrayCommand::SelectPreset0);

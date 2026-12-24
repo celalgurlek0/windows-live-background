@@ -1,6 +1,8 @@
 #include "graphics/Renderer.hpp"
 #include "platform/DesktopHost.hpp"
+#include "platform/DesktopInput.hpp"
 #include "platform/TrayIcon.hpp"
+#include "scenes/CozyCabinController.hpp"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -31,15 +33,19 @@ constexpr std::array<ShaderPreset, 5> kShaderPresets = {{
     { L"Noel Kulübesi", L"cozy_cabin.hlsl", L"cozy_cabin.png", L"cozy_cabin_fx.png" },
 }};
 
+constexpr std::size_t kCozyCabinPresetIndex = 4;
+
 struct AppState {
     HWND hwnd = nullptr;
     graphics::Renderer* renderer = nullptr;
+    scenes::CozyCabinController* cabinController = nullptr;
     platform::DesktopAttachment desktop{};
     std::size_t currentPreset = 0;
     bool isMinimized = false;
     bool isPaused = false;
     bool autoPauseEnabled = true;
     bool isAutoPaused = false;
+    bool interactiveEnabled = true;
 };
 
 std::atomic<HWND> g_mainWindow{ nullptr };
@@ -121,6 +127,12 @@ bool applyShaderPreset(HWND hwnd, AppState& state, std::size_t presetIndex) {
     const std::wstring path = resolveShaderPath(preset.fileName);
     if (state.renderer->loadShader(path)) {
         state.currentPreset = presetIndex;
+        if (presetIndex == kCozyCabinPresetIndex && state.cabinController) {
+            state.cabinController->invalidateGpuResources();
+        } else {
+            state.renderer->clearDynamicMask();
+            state.renderer->resetInteractiveUniforms();
+        }
         updateWindowTitle(hwnd, state);
         std::wcout << L"[Shader] Loaded: " << preset.displayName
                    << L" (" << path << L")\n";
@@ -303,8 +315,11 @@ int main(int argc, char* argv[]) {
     }
 
     graphics::Renderer renderer;
+    scenes::CozyCabinController cabinController;
+    platform::DesktopInput desktopInput;
     AppState appState{};
     appState.renderer = &renderer;
+    appState.cabinController = &cabinController;
 
     HWND hwnd = CreateWindowExW(
         0,
@@ -374,6 +389,12 @@ int main(int argc, char* argv[]) {
                     std::cout << "[AutoPause] "
                               << (appState.autoPauseEnabled ? "Acildi." : "Kapatildi.") << '\n';
                     break;
+                case platform::TrayCommand::ToggleInteractive:
+                    appState.interactiveEnabled = !appState.interactiveEnabled;
+                    desktopInput.reset();
+                    std::cout << "[Etkilesim] "
+                              << (appState.interactiveEnabled ? "Acildi." : "Kapatildi.") << '\n';
+                    break;
                 case platform::TrayCommand::SelectPreset0:
                     applyShaderPreset(hwnd, appState, 0);
                     break;
@@ -403,6 +424,7 @@ int main(int argc, char* argv[]) {
                 appState.isPaused,
                 appState.autoPauseEnabled,
                 appState.isAutoPaused,
+                appState.interactiveEnabled,
                 appState.currentPreset
             };
         }
@@ -456,26 +478,30 @@ int main(int argc, char* argv[]) {
         }
 
         if (appState.isMinimized || appState.isPaused || appState.isAutoPaused) {
+            desktopInput.reset();
             Sleep(50);
             lastFrameTime = Clock::now();
             continue;
-        }
-
-        if (appState.desktop.attached && appState.desktop.targetWidth > 0 && appState.desktop.targetHeight > 0) {
-            POINT pt{};
-            if (GetCursorPos(&pt)) {
-                const float nx = static_cast<float>(pt.x - appState.desktop.virtualX)
-                               / static_cast<float>(appState.desktop.targetWidth);
-                const float ny = 1.0f - (static_cast<float>(pt.y - appState.desktop.virtualY)
-                                       / static_cast<float>(appState.desktop.targetHeight));
-                renderer.setMousePosition(nx, ny);
-            }
         }
 
         const auto now = Clock::now();
         const float dt = std::chrono::duration<float>(now - lastFrameTime).count();
         lastFrameTime = now;
         elapsedSeconds += dt;
+
+        const platform::DesktopInputState inputState = desktopInput.poll(
+            reinterpret_cast<std::uintptr_t>(hwnd),
+            appState.desktop,
+            dt
+        );
+
+        if (inputState.hasPosition) {
+            renderer.setMousePosition(inputState.normX, 1.0f - inputState.normY);
+        }
+
+        if (appState.currentPreset == kCozyCabinPresetIndex) {
+            cabinController.update(dt, appState.interactiveEnabled, inputState, renderer);
+        }
 
         renderer.render(elapsedSeconds, dt);
     }

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <vector>
 
@@ -18,9 +19,13 @@ struct alignas(16) FrameConstants {
     float resolution[2];
     float mouse[2];
     float padding[2];
+    float interactive0[4];
+    float interactive1[4];
+    float interactive2[4];
+    float interactive3[4];
 };
 
-static_assert(sizeof(FrameConstants) == 32, "FrameConstants must be 16-byte aligned");
+static_assert(sizeof(FrameConstants) == 96, "FrameConstants must be 16-byte aligned");
 
 bool compileShaderFromFile(
     const std::wstring& path,
@@ -277,26 +282,107 @@ bool Renderer::loadImage(const std::wstring& imagePath, UINT slot) {
     context->UpdateSubresource(texture.Get(), 0, nullptr, pixels.data(), width * 4, 0);
     context->GenerateMips(view.Get());
 
-    if (!imageSampler) {
-        D3D11_SAMPLER_DESC sd{};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
-        sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
-        sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        sd.MaxLOD = D3D11_FLOAT32_MAX;
-        if (FAILED(device->CreateSamplerState(&sd, imageSampler.GetAddressOf()))) {
-            return false;
-        }
+    if (!ensureSampler()) {
+        return false;
     }
 
     imageViews[slot] = std::move(view);
+    imageAspects[slot] = static_cast<float>(width) / static_cast<float>(std::max<UINT>(height, 1));
     return true;
 }
 
-void Renderer::clearImage() {
-    for (auto& view : imageViews) {
-        view.Reset();
+bool Renderer::ensureSampler() {
+    if (imageSampler) {
+        return true;
     }
+    if (!device) {
+        return false;
+    }
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    return SUCCEEDED(device->CreateSamplerState(&sd, imageSampler.GetAddressOf()));
+}
+
+void Renderer::clearImage() {
+    for (UINT i = 0; i < kImageSlots; ++i) {
+        imageViews[i].Reset();
+        imageAspects[i] = 1.6f;
+    }
+}
+
+bool Renderer::updateDynamicMask(UINT width, UINT height, const std::uint8_t* data) {
+    if (!device || !context || !data || width == 0 || height == 0) {
+        return false;
+    }
+
+    if (!dynamicMaskTexture || dynamicMaskWidth != width || dynamicMaskHeight != height) {
+        dynamicMaskView.Reset();
+        dynamicMaskTexture.Reset();
+
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, dynamicMaskTexture.GetAddressOf())) ||
+            FAILED(device->CreateShaderResourceView(dynamicMaskTexture.Get(), nullptr, dynamicMaskView.GetAddressOf()))) {
+            dynamicMaskTexture.Reset();
+            dynamicMaskView.Reset();
+            dynamicMaskWidth = 0;
+            dynamicMaskHeight = 0;
+            return false;
+        }
+        dynamicMaskWidth = width;
+        dynamicMaskHeight = height;
+    }
+
+    if (!ensureSampler()) {
+        return false;
+    }
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(dynamicMaskTexture.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        return false;
+    }
+
+    auto* dst = static_cast<std::uint8_t*>(mapped.pData);
+    for (UINT y = 0; y < height; ++y) {
+        std::memcpy(dst + static_cast<size_t>(y) * mapped.RowPitch, data + static_cast<size_t>(y) * width, width);
+    }
+    context->Unmap(dynamicMaskTexture.Get(), 0);
+    return true;
+}
+
+void Renderer::clearDynamicMask() {
+    dynamicMaskView.Reset();
+    dynamicMaskTexture.Reset();
+    dynamicMaskWidth = 0;
+    dynamicMaskHeight = 0;
+}
+
+void Renderer::setInteractiveUniforms(const InteractiveUniforms& uniforms) {
+    interactiveUniforms = uniforms;
+}
+
+void Renderer::resetInteractiveUniforms() {
+    interactiveUniforms = InteractiveUniforms{};
+}
+
+float Renderer::getImageAspect(UINT slot) const {
+    if (slot >= kImageSlots) {
+        return 1.6f;
+    }
+    return imageAspects[slot];
 }
 
 void Renderer::resize(UINT width, UINT height) {
@@ -341,6 +427,10 @@ void Renderer::render(float elapsedSeconds, float deltaSeconds) {
             data->mouse[1] = smoothMouseY;
             data->padding[0] = 0.0f;
             data->padding[1] = 0.0f;
+            std::memcpy(data->interactive0, interactiveUniforms.slot0, sizeof(data->interactive0));
+            std::memcpy(data->interactive1, interactiveUniforms.slot1, sizeof(data->interactive1));
+            std::memcpy(data->interactive2, interactiveUniforms.slot2, sizeof(data->interactive2));
+            std::memcpy(data->interactive3, interactiveUniforms.slot3, sizeof(data->interactive3));
             context->Unmap(constantBuffer.Get(), 0);
         }
     }
@@ -367,9 +457,13 @@ void Renderer::render(float elapsedSeconds, float deltaSeconds) {
         context->VSSetShader(vertexShader.Get(), nullptr, 0);
         context->PSSetShader(pixelShader.Get(), nullptr, 0);
         context->PSSetConstantBuffers(0, 1, &cb);
-        ID3D11ShaderResourceView* srvs[kImageSlots] = { imageViews[0].Get(), imageViews[1].Get() };
+        ID3D11ShaderResourceView* srvs[kImageSlots + 1] = {
+            imageViews[0].Get(),
+            imageViews[1].Get(),
+            dynamicMaskView.Get()
+        };
         ID3D11SamplerState* sampler = imageSampler.Get();
-        context->PSSetShaderResources(0, kImageSlots, srvs);
+        context->PSSetShaderResources(0, kImageSlots + 1, srvs);
         context->PSSetSamplers(0, 1, &sampler);
         context->Draw(3, 0);
     }
@@ -384,6 +478,7 @@ void Renderer::shutdown() {
     for (auto& view : imageViews) {
         view.Reset();
     }
+    clearDynamicMask();
     imageSampler.Reset();
     constantBuffer.Reset();
     pixelShader.Reset();

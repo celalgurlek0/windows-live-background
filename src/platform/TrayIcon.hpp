@@ -9,6 +9,7 @@ enum class TrayCommand {
     ToggleDesktop,
     TogglePause,
     ToggleAutoPause,
+    ToggleInteractive,
     SelectPreset0,
     SelectPreset1,
     SelectPreset2,
@@ -23,6 +24,7 @@ struct TrayMenuState {
     bool isPaused = false;
     bool autoPauseEnabled = true;
     bool isAutoPaused = false;
+    bool interactiveEnabled = true;
     std::size_t activePreset = 0;
 };
 
