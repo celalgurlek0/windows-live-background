@@ -7,11 +7,19 @@
 
 namespace platform {
 
+enum class AppLanguage {
+    English,
+    Turkish,
+};
+
 enum class TrayCommand {
     ToggleDesktop,
     TogglePause,
     ToggleAutoPause,
     ToggleInteractive,
+    ToggleStartOnDesktop,
+    ToggleStartWithWindows,
+    ToggleLanguage,
     SelectScene,
     ReloadScene,
     RescanScenes,
@@ -23,12 +31,13 @@ struct TraySceneItem {
 };
 
 struct TrayMenuState {
+    AppLanguage language = AppLanguage::English;
     bool isAttachedToDesktop = false;
     bool isPaused = false;
     bool autoPauseEnabled = true;
-    bool isAutoPaused = false;
     bool interactiveEnabled = true;
-    bool activeSceneHasInteraction = false;
+    bool startOnDesktop = false;
+    bool startWithWindows = false;
     std::vector<TraySceneItem> scenes;
     std::size_t activeScene = 0;
 };
@@ -45,6 +54,8 @@ public:
     TrayIcon& operator=(const TrayIcon&) = delete;
 
     bool create(CommandCallback onCommand, StateProvider getState);
+    void showMenu();
+    void showBalloon(const wchar_t* title, const wchar_t* text);
     void destroy();
 
 private:

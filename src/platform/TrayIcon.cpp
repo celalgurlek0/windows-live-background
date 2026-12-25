@@ -24,6 +24,9 @@ constexpr UINT kCmdToggleDesktop = 1001;
 constexpr UINT kCmdTogglePause = 1002;
 constexpr UINT kCmdToggleAutoPause = 1003;
 constexpr UINT kCmdToggleInteractive = 1004;
+constexpr UINT kCmdToggleLanguage = 1005;
+constexpr UINT kCmdToggleStartWithWindows = 1006;
+constexpr UINT kCmdToggleStartOnDesktop = 1007;
 constexpr UINT kCmdReloadScene = 1020;
 constexpr UINT kCmdRescanScenes = 1021;
 constexpr UINT kCmdExit = 1099;
@@ -131,7 +134,7 @@ struct TrayIcon::Impl {
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = kWmTrayIcon;
         nid.hIcon = customIcon ? customIcon : LoadIconW(nullptr, IDI_APPLICATION);
-        lstrcpynW(nid.szTip, L"Background Engine (Canlı Duvar Kağıdı)", ARRAYSIZE(nid.szTip));
+        lstrcpynW(nid.szTip, L"Background Engine", ARRAYSIZE(nid.szTip));
 
         iconAdded = (Shell_NotifyIconW(NIM_ADD, &nid) == TRUE);
         return iconAdded;
@@ -149,6 +152,21 @@ struct TrayIcon::Impl {
         iconAdded = false;
     }
 
+    void showBalloon(const wchar_t* title, const wchar_t* text) {
+        if (!iconAdded || !ownerHwnd || !title || !text) {
+            return;
+        }
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(NOTIFYICONDATAW);
+        nid.hWnd = ownerHwnd;
+        nid.uID = kTrayIconId;
+        nid.uFlags = NIF_INFO;
+        nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+        lstrcpynW(nid.szInfoTitle, title, ARRAYSIZE(nid.szInfoTitle));
+        lstrcpynW(nid.szInfo, text, ARRAYSIZE(nid.szInfo));
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+
     void showContextMenu() {
         HMENU menu = CreatePopupMenu();
         if (!menu) {
@@ -156,34 +174,47 @@ struct TrayIcon::Impl {
         }
 
         const TrayMenuState state = getState ? getState() : TrayMenuState{};
+        const bool tr = (state.language == AppLanguage::Turkish);
 
         AppendMenuW(
             menu,
             MF_STRING,
             kCmdToggleDesktop,
             state.isAttachedToDesktop
-                ? L"Pencere Moduna Dön"
-                : L"Masaüstüne Uygula"
+                ? (tr ? L"Pencere Moduna Dön" : L"Return to Window")
+                : (tr ? L"Masaüstüne Uygula" : L"Apply to Desktop")
         );
         AppendMenuW(
             menu,
             MF_STRING,
             kCmdTogglePause,
-            state.isPaused ? L"Devam Et" : L"Duraklat"
+            state.isPaused
+                ? (tr ? L"Devam Et" : L"Resume")
+                : (tr ? L"Duraklat" : L"Pause")
         );
         AppendMenuW(
             menu,
             MF_STRING | (state.autoPauseEnabled ? MF_CHECKED : MF_UNCHECKED),
             kCmdToggleAutoPause,
-            state.isAutoPaused ? L"Otomatik Duraklatma (Şu An Duraklatıldı)" : L"Otomatik Duraklatma"
+            tr ? L"Otomatik Duraklatma" : L"Auto-Pause"
         );
         AppendMenuW(
             menu,
             MF_STRING | (state.interactiveEnabled ? MF_CHECKED : MF_UNCHECKED),
             kCmdToggleInteractive,
-            state.activeSceneHasInteraction
-                ? L"Etkileşimli Mod"
-                : L"Etkileşimli Mod (Bu sahnede pasif)"
+            tr ? L"Etkileşimli Mod" : L"Interactive Mode"
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING | (state.startOnDesktop ? MF_CHECKED : MF_UNCHECKED),
+            kCmdToggleStartOnDesktop,
+            tr ? L"Doğrudan Masaüstünde Başlat" : L"Start Directly on Desktop"
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING | (state.startWithWindows ? MF_CHECKED : MF_UNCHECKED),
+            kCmdToggleStartWithWindows,
+            tr ? L"Windows ile Başlat" : L"Start with Windows"
         );
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
@@ -201,14 +232,35 @@ struct TrayIcon::Impl {
             );
         }
         if (maxScenes == 0) {
-            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"(scenes/ klasöründe sahne bulunamadı)");
+            AppendMenuW(
+                menu,
+                MF_STRING | MF_GRAYED,
+                0,
+                tr ? L"Sahne bulunamadı" : L"No scenes found"
+            );
         }
 
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, kCmdReloadScene, L"Aktif Sahneyi Yeniden Yükle");
-        AppendMenuW(menu, MF_STRING, kCmdRescanScenes, L"Sahneleri Yeniden Tara (scenes/)");
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            kCmdReloadScene,
+            tr ? L"Aktif Sahneyi Yeniden Yükle" : L"Reload Active Scene"
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            kCmdRescanScenes,
+            tr ? L"Sahneleri Yeniden Tara" : L"Rescan Scenes"
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            kCmdToggleLanguage,
+            tr ? L"Dil: Türkçe → English" : L"Language: English → Türkçe"
+        );
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, kCmdExit, L"Çıkış");
+        AppendMenuW(menu, MF_STRING, kCmdExit, tr ? L"Çıkış" : L"Exit");
 
         POINT cursorPos{};
         GetCursorPos(&cursorPos);
@@ -248,6 +300,15 @@ struct TrayIcon::Impl {
                 break;
             case kCmdToggleInteractive:
                 onCommand(TrayCommand::ToggleInteractive, 0);
+                break;
+            case kCmdToggleStartOnDesktop:
+                onCommand(TrayCommand::ToggleStartOnDesktop, 0);
+                break;
+            case kCmdToggleStartWithWindows:
+                onCommand(TrayCommand::ToggleStartWithWindows, 0);
+                break;
+            case kCmdToggleLanguage:
+                onCommand(TrayCommand::ToggleLanguage, 0);
                 break;
             case kCmdReloadScene:
                 onCommand(TrayCommand::ReloadScene, 0);
@@ -348,6 +409,18 @@ bool TrayIcon::create(CommandCallback onCommand, StateProvider getState) {
     }
 
     return added;
+}
+
+void TrayIcon::showMenu() {
+    if (impl && impl->ownerHwnd && IsWindow(impl->ownerHwnd)) {
+        impl->showContextMenu();
+    }
+}
+
+void TrayIcon::showBalloon(const wchar_t* title, const wchar_t* text) {
+    if (impl) {
+        impl->showBalloon(title, text);
+    }
 }
 
 void TrayIcon::destroy() {

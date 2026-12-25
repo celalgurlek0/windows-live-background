@@ -12,6 +12,8 @@ add_executable(background_engine
     src/engine/SceneManifest.cpp
     src/engine/SceneRegistry.hpp
     src/engine/SceneRegistry.cpp
+    src/platform/AppSettings.hpp
+    src/platform/AppSettings.cpp
     src/platform/DesktopHost.hpp
     src/platform/DesktopHost.cpp
     src/platform/DesktopInput.hpp
@@ -43,9 +45,14 @@ target_compile_definitions(background_engine PRIVATE
 
 if(MSVC)
     target_compile_options(background_engine PRIVATE /utf-8 /W4)
+    target_link_options(background_engine PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:/SUBSYSTEM:WINDOWS>
+        $<$<NOT:$<CONFIG:Debug>>:/ENTRY:mainCRTStartup>
+    )
 endif()
 
 target_link_libraries(background_engine PRIVATE
+    advapi32
     user32
     gdi32
     shell32

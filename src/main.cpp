@@ -2,6 +2,7 @@
 #include "engine/SceneManifest.hpp"
 #include "engine/SceneRegistry.hpp"
 #include "graphics/Renderer.hpp"
+#include "platform/AppSettings.hpp"
 #include "platform/DesktopHost.hpp"
 #include "platform/DesktopInput.hpp"
 #include "platform/TrayIcon.hpp"
@@ -23,10 +24,19 @@
 
 namespace {
 
+platform::AppLanguage detectSystemLanguage() {
+    const LANGID langId = GetUserDefaultUILanguage();
+    return (PRIMARYLANGID(langId) == LANG_TURKISH)
+        ? platform::AppLanguage::Turkish
+        : platform::AppLanguage::English;
+}
+
 struct AppState {
     HWND hwnd = nullptr;
     graphics::Renderer* renderer = nullptr;
     engine::SceneRegistry* registry = nullptr;
+    platform::TrayIcon* trayIcon = nullptr;
+    platform::AppLanguage language = platform::AppLanguage::English;
     std::vector<engine::SceneManifest> scenes;
     std::size_t currentScene = 0;
     std::string activeControllerId;
@@ -37,7 +47,23 @@ struct AppState {
     bool autoPauseEnabled = true;
     bool isAutoPaused = false;
     bool interactiveEnabled = true;
+    bool startOnDesktop = false;
+    bool startWithWindows = false;
+    bool showedDesktopHint = false;
 };
+
+void persistUserSettings(const AppState& state) {
+    platform::AppSettings s{};
+    if (state.currentScene < state.scenes.size()) {
+        s.lastSceneId = state.scenes[state.currentScene].id;
+    }
+    s.hasSavedLanguage = true;
+    s.language = state.language;
+    s.autoPauseEnabled = state.autoPauseEnabled;
+    s.interactiveEnabled = state.interactiveEnabled;
+    s.startOnDesktop = state.startOnDesktop;
+    platform::saveAppSettings(s);
+}
 
 std::atomic<HWND> g_mainWindow{ nullptr };
 std::atomic<bool> g_shutdownDone{ false };
@@ -62,7 +88,7 @@ BOOL WINAPI consoleCtrlHandler(DWORD ctrlType) {
     }
 }
 
-std::filesystem::path getExecutableDirectory() {
+std::filesystem::path getExecutablePath() {
     std::wstring buffer(MAX_PATH, L'\0');
     DWORD len = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
     while (len == buffer.size()) {
@@ -70,7 +96,11 @@ std::filesystem::path getExecutableDirectory() {
         len = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
     }
     buffer.resize(len);
-    return std::filesystem::path(buffer).parent_path();
+    return std::filesystem::path(buffer);
+}
+
+std::filesystem::path getExecutableDirectory() {
+    return getExecutablePath().parent_path();
 }
 
 void applyDarkWindowChrome(HWND hwnd) {
@@ -97,13 +127,19 @@ void applyDarkWindowChrome(HWND hwnd) {
 }
 
 void updateWindowTitle(HWND hwnd, const AppState& state) {
+    const bool tr = (state.language == platform::AppLanguage::Turkish);
     std::wstring title = L"Background Engine";
     if (state.currentScene < state.scenes.size()) {
         title += L" — ";
         title += state.scenes[state.currentScene].name;
     }
     if (state.isPaused) {
-        title += L" (Duraklatıldı)";
+        title += tr ? L" • Duraklatıldı" : L" • Paused";
+    }
+    if (!state.desktop.attached) {
+        title += tr
+            ? L"   •   Sağ Tık veya Sağ Alttaki ^ Sistem Tepsisi"
+            : L"   •   Right-Click or ^ System Tray";
     }
     SetWindowTextW(hwnd, title.c_str());
 }
@@ -235,10 +271,23 @@ void toggleDesktopMode(HWND hwnd, AppState& state) {
                     );
                 }
             }
+            if (!state.showedDesktopHint && state.trayIcon) {
+                state.showedDesktopHint = true;
+                const bool tr = (state.language == platform::AppLanguage::Turkish);
+                state.trayIcon->showBalloon(
+                    tr ? L"Background Engine Masaüstünde" : L"Background Engine Running on Desktop",
+                    tr
+                        ? L"Sahne değiştirmek, pencereye dönmek veya çıkmak için sağ alttaki ^ sistem tepsisi ikonuna tıkla."
+                        : L"Click the ^ system tray icon in the bottom-right taskbar to switch scenes, return to window, or exit."
+                );
+            }
         } else {
+            const bool tr = (state.language == platform::AppLanguage::Turkish);
             MessageBoxW(
                 hwnd,
-                L"Masaüstü duvar kağıdı katmanı doğrulanamadı; güvenli modda pencere olarak devam ediliyor.",
+                tr
+                    ? L"Masaüstü duvar kağıdı katmanı doğrulanamadı; güvenli modda pencere olarak devam ediliyor."
+                    : L"Desktop wallpaper layer could not be verified; continuing safely in window mode.",
                 L"Background Engine",
                 MB_OK | MB_ICONWARNING
             );
@@ -302,6 +351,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
 
+        case WM_RBUTTONUP: {
+            if (state && !state->desktop.attached && state->trayIcon) {
+                state->trayIcon->showMenu();
+            }
+            return 0;
+        }
+
         case WM_CLOSE: {
             if (state && state->desktop.attached) {
                 platform::detachFromDesktop(
@@ -347,12 +403,20 @@ int main(int argc, char* argv[]) {
 
     platform::setProcDpi();
 
+    const platform::AppSettings savedSettings = platform::loadAppSettings();
+    const platform::AppLanguage startupLanguage = savedSettings.hasSavedLanguage
+        ? savedSettings.language
+        : detectSystemLanguage();
+    const bool startupTr = (startupLanguage == platform::AppLanguage::Turkish);
+
     platform::SingleInstanceGuard singleInstance(L"Local\\BackgroundEngine_SingleInstance_Mutex");
     if (!singleInstance.isPrimaryInstance()) {
-        std::cout << "[BackgroundEngine] Uygulama zaten arka planda calisiyor.\n";
+        std::cout << "[BackgroundEngine] Already running in the background.\n";
         MessageBoxW(
             nullptr,
-            L"Background Engine zaten çalışıyor.\nSağ alttaki ^ Sistem Tepsisi ikonundan yönetebilirsin.",
+            startupTr
+                ? L"Background Engine zaten çalışıyor.\nSağ alttaki ^ Sistem Tepsisi ikonundan yönetebilirsin."
+                : L"Background Engine is already running.\nUse the ^ System Tray icon in the bottom-right taskbar.",
             L"Background Engine",
             MB_OK | MB_ICONINFORMATION
         );
@@ -419,6 +483,11 @@ int main(int argc, char* argv[]) {
     AppState appState{};
     appState.renderer = &renderer;
     appState.registry = &registry;
+    appState.language = startupLanguage;
+    appState.autoPauseEnabled = savedSettings.autoPauseEnabled;
+    appState.interactiveEnabled = savedSettings.interactiveEnabled;
+    appState.startOnDesktop = savedSettings.startOnDesktop;
+    appState.startWithWindows = platform::isStartWithWindowsEnabled();
 
     HWND hwnd = CreateWindowExW(
         0,
@@ -448,7 +517,7 @@ int main(int argc, char* argv[]) {
     if (!renderer.initialize(hwnd)) {
         MessageBoxW(
             hwnd,
-            L"Direct3D 11 başlatılamadı!",
+            startupTr ? L"Direct3D 11 başlatılamadı!" : L"Failed to initialize Direct3D 11!",
             L"Background Engine",
             MB_OK | MB_ICONERROR
         );
@@ -456,17 +525,23 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    reloadSceneCatalog(hwnd, appState, requestedSceneId);
+    const std::string initialSceneId = !requestedSceneId.empty()
+        ? requestedSceneId
+        : savedSettings.lastSceneId;
+    reloadSceneCatalog(hwnd, appState, initialSceneId);
     if (appState.scenes.empty()) {
         MessageBoxW(
             hwnd,
-            L"scenes/ klasöründe yüklenecek sahne (.ini) bulunamadı!",
+            startupTr
+                ? L"scenes/ klasöründe yüklenecek sahne bulunamadı!"
+                : L"No scenes found in the scenes/ folder!",
             L"Background Engine",
             MB_OK | MB_ICONWARNING
         );
     }
 
     platform::TrayIcon trayIcon;
+    appState.trayIcon = &trayIcon;
     trayIcon.create(
         [&](platform::TrayCommand cmd, std::size_t index) {
             switch (cmd) {
@@ -485,17 +560,43 @@ int main(int argc, char* argv[]) {
                     if (!appState.autoPauseEnabled) {
                         appState.isAutoPaused = false;
                     }
+                    persistUserSettings(appState);
                     std::cout << "[AutoPause] "
-                              << (appState.autoPauseEnabled ? "Acildi." : "Kapatildi.") << '\n';
+                              << (appState.autoPauseEnabled ? "Enabled." : "Disabled.") << '\n';
                     break;
                 case platform::TrayCommand::ToggleInteractive:
                     appState.interactiveEnabled = !appState.interactiveEnabled;
                     desktopInput.reset();
-                    std::cout << "[Etkilesim] "
-                              << (appState.interactiveEnabled ? "Acildi." : "Kapatildi.") << '\n';
+                    persistUserSettings(appState);
+                    std::cout << "[Interactive] "
+                              << (appState.interactiveEnabled ? "Enabled." : "Disabled.") << '\n';
+                    break;
+                case platform::TrayCommand::ToggleStartOnDesktop:
+                    appState.startOnDesktop = !appState.startOnDesktop;
+                    persistUserSettings(appState);
+                    std::cout << "[Startup] Start directly on desktop "
+                              << (appState.startOnDesktop ? "enabled." : "disabled.") << '\n';
+                    break;
+                case platform::TrayCommand::ToggleStartWithWindows: {
+                    const bool next = !appState.startWithWindows;
+                    if (platform::setStartWithWindowsEnabled(next, getExecutablePath().wstring())) {
+                        appState.startWithWindows = next;
+                        std::cout << "[Startup] Start with Windows "
+                                  << (next ? "enabled." : "disabled.") << '\n';
+                    }
+                    break;
+                }
+                case platform::TrayCommand::ToggleLanguage:
+                    appState.language = (appState.language == platform::AppLanguage::Turkish)
+                        ? platform::AppLanguage::English
+                        : platform::AppLanguage::Turkish;
+                    persistUserSettings(appState);
+                    updateWindowTitle(hwnd, appState);
                     break;
                 case platform::TrayCommand::SelectScene:
-                    applyScene(hwnd, appState, index, false);
+                    if (applyScene(hwnd, appState, index, false)) {
+                        persistUserSettings(appState);
+                    }
                     break;
                 case platform::TrayCommand::ReloadScene:
                     applyScene(hwnd, appState, appState.currentScene, true);
@@ -510,28 +611,23 @@ int main(int argc, char* argv[]) {
         },
         [&]() -> platform::TrayMenuState {
             platform::TrayMenuState menuState{};
+            menuState.language = appState.language;
             menuState.isAttachedToDesktop = appState.desktop.attached;
             menuState.isPaused = appState.isPaused;
             menuState.autoPauseEnabled = appState.autoPauseEnabled;
-            menuState.isAutoPaused = appState.isAutoPaused;
             menuState.interactiveEnabled = appState.interactiveEnabled;
-            menuState.activeSceneHasInteraction = (appState.activeController != nullptr);
+            menuState.startOnDesktop = appState.startOnDesktop;
+            menuState.startWithWindows = appState.startWithWindows;
             menuState.activeScene = appState.currentScene;
             menuState.scenes.reserve(appState.scenes.size());
             for (const auto& s : appState.scenes) {
-                std::wstring label = s.name;
-                if (!s.category.empty()) {
-                    label += L"  [";
-                    label += s.category;
-                    label += L"]";
-                }
-                menuState.scenes.push_back({ std::move(label) });
+                menuState.scenes.push_back({ s.name });
             }
             return menuState;
         }
     );
 
-    if (startOnDesktop) {
+    if (startOnDesktop || appState.startOnDesktop) {
         toggleDesktopMode(hwnd, appState);
     } else {
         ShowWindow(hwnd, SW_SHOW);

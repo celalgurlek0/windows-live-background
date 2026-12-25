@@ -10,7 +10,7 @@ Built with **zero external dependencies** — only standard Windows SDK librarie
 
 - **Windows 10 & Windows 11 24H2+ Support:** Automatically detects Classic `WorkerW` and Win11 24H2+ Raised Desktop (`Progman` child + `WS_EX_LAYERED`) layers and attaches safely behind desktop icons.
 - **Data-Driven Scene System (`scenes/`):** Add new HLSL shaders or textured wallpapers by dropping a `.ini` manifest into `scenes/` — no C++ changes required.
-- **Dynamic System Tray Menu:** Switch scenes, attach/detach from desktop, toggle pause, auto-pause, interactive mode, reload the active scene, or rescan `scenes/` live from the tray icon.
+- **Dynamic System Tray Menu & EN/TR Support:** Right-click the preview window or click the tray icon to switch scenes, attach/detach, toggle pause, auto-pause, interactive mode, **Start with Windows**, switch English/Turkish live, or rescan `scenes/`. Preferences (last scene, language, toggles) are remembered automatically.
 - **Smart Auto-Pause & Single Instance:** Automatically pauses GPU rendering when a fullscreen or maximized app covers the desktop, and prevents duplicate instances via a session mutex.
 - **Safe Desktop Input & Interactive Controller API:** Includes a hook-free desktop pointer reader (`DesktopInput`) and `engine::ISceneController` interface for building interactive wallpapers or background mini-games.
 
@@ -31,7 +31,8 @@ Three procedural HLSL example scenes ship with the repository and run immediatel
 1. Download the latest **`BackgroundEngine-v1.0.0-win64.zip`** from the [GitHub Releases](https://github.com/celalgurlek0/windows-live-background/releases/latest) page.
 2. Extract the ZIP archive anywhere on your PC.
 3. Run **`background_engine.exe`** (standalone static build — no Visual C++ runtime or extra DLLs required).
-4. Click the **System Tray icon** (`^` in the taskbar) to apply it to your desktop, switch scenes, or toggle Auto-Pause / Interactive Mode.
+4. **Right-click anywhere inside the preview window** — or click the **System Tray icon** (`^` in the bottom-right corner of the Windows taskbar) — to apply it to your desktop, switch scenes, or toggle Auto-Pause / Interactive Mode.
+   - Once applied to the desktop, all controls remain accessible anytime from the **System Tray icon (`^`)**.
 
 ---
 
