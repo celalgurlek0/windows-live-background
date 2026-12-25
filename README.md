@@ -121,5 +121,13 @@ src/
   main.cpp               # Scene-agnostic application & main loop
   engine/                # ISceneController, SceneManifest loader, SceneRegistry
   graphics/              # Direct3D 11 Renderer (swap chain, shaders, textures, dynamic mask)
-  platform/              # DesktopHost (Win10/11 24H2+), DesktopInput, TrayIcon
+  platform/              # DesktopHost (Win10/11 24H2+), DesktopInput, TrayIcon, AppSettings
 ```
+
+---
+
+## License
+
+Copyright (C) 2026 Celal Gürlek
+
+This project is licensed under the **GNU General Public License v3.0 (GPLv3)** — see the [LICENSE](LICENSE) file for details.
