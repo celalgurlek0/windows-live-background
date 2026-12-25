@@ -1,8 +1,7 @@
 .vscode/
 build/
 
-# Yerel sahneler, buyuk render ciktilari ve cevrimdisi render araci (Git'e sadece saf motor + 3 ornek sahne gider)
-assets/
+# Yerel sahneler, buyuk render ciktilari ve cevrimdisi render araci
 art/
 tools/
 src/scenes/CozyCabinController.hpp
@@ -11,3 +10,4 @@ shaders/cozy_cabin.hlsl
 shaders/christmas.hlsl
 scenes/01_cozy_cabin.ini
 scenes/02_christmas.ini
+assets/
