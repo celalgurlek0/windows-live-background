@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <functional>
+#include <string>
+#include <vector>
 
 namespace platform {
 
@@ -10,13 +12,14 @@ enum class TrayCommand {
     TogglePause,
     ToggleAutoPause,
     ToggleInteractive,
-    SelectPreset0,
-    SelectPreset1,
-    SelectPreset2,
-    SelectPreset3,
-    SelectPreset4,
-    ReloadShader,
+    SelectScene,
+    ReloadScene,
+    RescanScenes,
     Exit,
+};
+
+struct TraySceneItem {
+    std::wstring label;
 };
 
 struct TrayMenuState {
@@ -25,12 +28,14 @@ struct TrayMenuState {
     bool autoPauseEnabled = true;
     bool isAutoPaused = false;
     bool interactiveEnabled = true;
-    std::size_t activePreset = 0;
+    bool activeSceneHasInteraction = false;
+    std::vector<TraySceneItem> scenes;
+    std::size_t activeScene = 0;
 };
 
 class TrayIcon {
 public:
-    using CommandCallback = std::function<void(TrayCommand)>;
+    using CommandCallback = std::function<void(TrayCommand, std::size_t)>;
     using StateProvider = std::function<TrayMenuState()>;
 
     TrayIcon() = default;

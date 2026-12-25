@@ -7,6 +7,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_executable(desktop_engine
     src/main.cpp
+    src/engine/ISceneController.hpp
+    src/engine/SceneManifest.hpp
+    src/engine/SceneManifest.cpp
+    src/engine/SceneRegistry.hpp
+    src/engine/SceneRegistry.cpp
     src/platform/DesktopHost.hpp
     src/platform/DesktopHost.cpp
     src/platform/DesktopInput.hpp
@@ -15,9 +20,15 @@ add_executable(desktop_engine
     src/platform/TrayIcon.cpp
     src/graphics/Renderer.hpp
     src/graphics/Renderer.cpp
-    src/scenes/CozyCabinController.hpp
-    src/scenes/CozyCabinController.cpp
 )
+
+if(EXISTS "${CMAKE_SOURCE_DIR}/src/scenes/CozyCabinController.cpp")
+    target_sources(desktop_engine PRIVATE
+        src/scenes/CozyCabinController.hpp
+        src/scenes/CozyCabinController.cpp
+    )
+    target_compile_definitions(desktop_engine PRIVATE DESKTOP_ENGINE_HAS_COZY_CABIN)
+endif()
 
 target_include_directories(desktop_engine PRIVATE src)
 
@@ -52,18 +63,32 @@ add_custom_command(TARGET desktop_engine POST_BUILD
     COMMENT "Copying HLSL shaders to output directory"
 )
 
-# Offline renderer for the procedural wallpaper art in art/ (path traced stills).
-add_executable(scene_render tools/scene_render/scene_render.cpp)
-target_compile_definitions(scene_render PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
-if(MSVC)
-    target_compile_options(scene_render PRIVATE /utf-8 /W4)
+# Optional offline renderer for procedural wallpaper art in art/ (path traced stills).
+if(EXISTS "${CMAKE_SOURCE_DIR}/tools/scene_render/scene_render.cpp")
+    add_executable(scene_render tools/scene_render/scene_render.cpp)
+    target_compile_definitions(scene_render PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+    if(MSVC)
+        target_compile_options(scene_render PRIVATE /utf-8 /W4)
+    endif()
+    target_link_libraries(scene_render PRIVATE d3d11 dxgi d3dcompiler windowscodecs ole32)
 endif()
-target_link_libraries(scene_render PRIVATE d3d11 dxgi d3dcompiler windowscodecs ole32)
 
-# Background images used by image presets (e.g. assets/cozy_cabin.png).
-add_custom_command(TARGET desktop_engine POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_SOURCE_DIR}/assets"
-        "$<TARGET_FILE_DIR:desktop_engine>/assets"
-    COMMENT "Copying image assets to output directory"
-)
+# Optional background images used by image presets (e.g. assets/cozy_cabin.png).
+if(EXISTS "${CMAKE_SOURCE_DIR}/assets")
+    add_custom_command(TARGET desktop_engine POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_SOURCE_DIR}/assets"
+            "$<TARGET_FILE_DIR:desktop_engine>/assets"
+        COMMENT "Copying image assets to output directory"
+    )
+endif()
+
+# Data-driven scene manifests discovered at runtime (scenes/*.ini and scenes/*/scene.ini).
+if(EXISTS "${CMAKE_SOURCE_DIR}/scenes")
+    add_custom_command(TARGET desktop_engine POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_SOURCE_DIR}/scenes"
+            "$<TARGET_FILE_DIR:desktop_engine>/scenes"
+        COMMENT "Copying scene manifests to output directory"
+    )
+endif()

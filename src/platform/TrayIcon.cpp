@@ -23,13 +23,11 @@ constexpr UINT kCmdToggleDesktop = 1001;
 constexpr UINT kCmdTogglePause = 1002;
 constexpr UINT kCmdToggleAutoPause = 1003;
 constexpr UINT kCmdToggleInteractive = 1004;
-constexpr UINT kCmdPreset0 = 1010;
-constexpr UINT kCmdPreset1 = 1011;
-constexpr UINT kCmdPreset2 = 1012;
-constexpr UINT kCmdPreset3 = 1013;
-constexpr UINT kCmdPreset4 = 1014;
-constexpr UINT kCmdReloadShader = 1020;
+constexpr UINT kCmdReloadScene = 1020;
+constexpr UINT kCmdRescanScenes = 1021;
 constexpr UINT kCmdExit = 1099;
+constexpr UINT kCmdSceneBase = 2000;
+constexpr UINT kCmdSceneMax = 2500;
 
 constexpr const wchar_t* kTrayClassName = L"DesktopEngineTrayOwner";
 
@@ -182,41 +180,32 @@ struct TrayIcon::Impl {
             menu,
             MF_STRING | (state.interactiveEnabled ? MF_CHECKED : MF_UNCHECKED),
             kCmdToggleInteractive,
-            L"Etkileşimli Mod (Pencere, Şömine, Ağaç, Mum)"
+            state.activeSceneHasInteraction
+                ? L"Etkileşimli Mod"
+                : L"Etkileşimli Mod (Bu sahnede pasif)"
         );
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
-        AppendMenuW(
-            menu,
-            MF_STRING | (state.activePreset == 0 ? MF_CHECKED : MF_UNCHECKED),
-            kCmdPreset0,
-            L"Efekt: Noel Gecesi"
+        const std::size_t maxScenes = std::min<std::size_t>(
+            state.scenes.size(),
+            static_cast<std::size_t>(kCmdSceneMax - kCmdSceneBase)
         );
-        AppendMenuW(
-            menu,
-            MF_STRING | (state.activePreset == 1 ? MF_CHECKED : MF_UNCHECKED),
-            kCmdPreset1,
-            L"Efekt: Aurora"
-        );
-        AppendMenuW(
-            menu,
-            MF_STRING | (state.activePreset == 2 ? MF_CHECKED : MF_UNCHECKED),
-            kCmdPreset2,
-            L"Efekt: Nebula"
-        );
-        AppendMenuW(
-            menu,
-            MF_STRING | (state.activePreset == 3 ? MF_CHECKED : MF_UNCHECKED),
-            kCmdPreset3,
-            L"Efekt: Silk Waves"
-        );
-        AppendMenuW(
-            menu,
-            MF_STRING | (state.activePreset == 4 ? MF_CHECKED : MF_UNCHECKED),
-            kCmdPreset4,
-            L"Efekt: Noel Kulübesi"
-        );
-        AppendMenuW(menu, MF_STRING, kCmdReloadShader, L"Shader'ı Yeniden Yükle");
+        for (std::size_t i = 0; i < maxScenes; ++i) {
+            const UINT flags = MF_STRING | (state.activeScene == i ? MF_CHECKED : MF_UNCHECKED);
+            AppendMenuW(
+                menu,
+                flags,
+                kCmdSceneBase + static_cast<UINT>(i),
+                state.scenes[i].label.c_str()
+            );
+        }
+        if (maxScenes == 0) {
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"(scenes/ klasöründe sahne bulunamadı)");
+        }
+
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, kCmdReloadScene, L"Aktif Sahneyi Yeniden Yükle");
+        AppendMenuW(menu, MF_STRING, kCmdRescanScenes, L"Sahneleri Yeniden Tara (scenes/)");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, kCmdExit, L"Çıkış");
 
@@ -241,39 +230,32 @@ struct TrayIcon::Impl {
             return;
         }
 
+        if (selected >= kCmdSceneBase && selected < kCmdSceneBase + maxScenes) {
+            onCommand(TrayCommand::SelectScene, static_cast<std::size_t>(selected - kCmdSceneBase));
+            return;
+        }
+
         switch (selected) {
             case kCmdToggleDesktop:
-                onCommand(TrayCommand::ToggleDesktop);
+                onCommand(TrayCommand::ToggleDesktop, 0);
                 break;
             case kCmdTogglePause:
-                onCommand(TrayCommand::TogglePause);
+                onCommand(TrayCommand::TogglePause, 0);
                 break;
             case kCmdToggleAutoPause:
-                onCommand(TrayCommand::ToggleAutoPause);
+                onCommand(TrayCommand::ToggleAutoPause, 0);
                 break;
             case kCmdToggleInteractive:
-                onCommand(TrayCommand::ToggleInteractive);
+                onCommand(TrayCommand::ToggleInteractive, 0);
                 break;
-            case kCmdPreset0:
-                onCommand(TrayCommand::SelectPreset0);
+            case kCmdReloadScene:
+                onCommand(TrayCommand::ReloadScene, 0);
                 break;
-            case kCmdPreset1:
-                onCommand(TrayCommand::SelectPreset1);
-                break;
-            case kCmdPreset2:
-                onCommand(TrayCommand::SelectPreset2);
-                break;
-            case kCmdPreset4:
-                onCommand(TrayCommand::SelectPreset4);
-                break;
-            case kCmdPreset3:
-                onCommand(TrayCommand::SelectPreset3);
-                break;
-            case kCmdReloadShader:
-                onCommand(TrayCommand::ReloadShader);
+            case kCmdRescanScenes:
+                onCommand(TrayCommand::RescanScenes, 0);
                 break;
             case kCmdExit:
-                onCommand(TrayCommand::Exit);
+                onCommand(TrayCommand::Exit, 0);
                 break;
             default:
                 break;

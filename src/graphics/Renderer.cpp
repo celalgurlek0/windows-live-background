@@ -460,7 +460,8 @@ void Renderer::render(float elapsedSeconds, float deltaSeconds) {
         ID3D11ShaderResourceView* srvs[kImageSlots + 1] = {
             imageViews[0].Get(),
             imageViews[1].Get(),
-            dynamicMaskView.Get()
+            dynamicMaskView.Get(),
+            imageViews[2].Get()
         };
         ID3D11SamplerState* sampler = imageSampler.Get();
         context->PSSetShaderResources(0, kImageSlots + 1, srvs);

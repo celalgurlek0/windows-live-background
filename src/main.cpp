@@ -1,46 +1,35 @@
+#include "engine/ISceneController.hpp"
+#include "engine/SceneManifest.hpp"
+#include "engine/SceneRegistry.hpp"
 #include "graphics/Renderer.hpp"
 #include "platform/DesktopHost.hpp"
 #include "platform/DesktopInput.hpp"
 #include "platform/TrayIcon.hpp"
-#include "scenes/CozyCabinController.hpp"
 
 #include <windows.h>
 #include <windowsx.h>
 
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace {
-
-struct ShaderPreset {
-    const wchar_t* displayName;
-    const wchar_t* fileName;
-    const wchar_t* imageFile = nullptr;  // optional background image in assets/ (t0)
-    const wchar_t* effectFile = nullptr; // optional effect map in assets/ (t1)
-};
-
-constexpr std::array<ShaderPreset, 5> kShaderPresets = {{
-    { L"Noel Gecesi", L"christmas.hlsl" },
-    { L"Aurora",      L"aurora.hlsl" },
-    { L"Nebula",      L"nebula.hlsl" },
-    { L"Silk Waves",  L"waves.hlsl" },
-    { L"Noel Kulübesi", L"cozy_cabin.hlsl", L"cozy_cabin.png", L"cozy_cabin_fx.png" },
-}};
-
-constexpr std::size_t kCozyCabinPresetIndex = 4;
 
 struct AppState {
     HWND hwnd = nullptr;
     graphics::Renderer* renderer = nullptr;
-    scenes::CozyCabinController* cabinController = nullptr;
+    engine::SceneRegistry* registry = nullptr;
+    std::vector<engine::SceneManifest> scenes;
+    std::size_t currentScene = 0;
+    std::string activeControllerId;
+    std::unique_ptr<engine::ISceneController> activeController;
     platform::DesktopAttachment desktop{};
-    std::size_t currentPreset = 0;
     bool isMinimized = false;
     bool isPaused = false;
     bool autoPauseEnabled = true;
@@ -60,7 +49,6 @@ BOOL WINAPI consoleCtrlHandler(DWORD ctrlType) {
             HWND hwnd = g_mainWindow.load();
             if (hwnd && IsWindow(hwnd)) {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                // Give the main thread a moment to cleanly detach from desktop before exit.
                 for (int i = 0; i < 40 && !g_shutdownDone.load(); ++i) {
                     Sleep(25);
                 }
@@ -72,7 +60,7 @@ BOOL WINAPI consoleCtrlHandler(DWORD ctrlType) {
     }
 }
 
-std::wstring getExecutableDirectory() {
+std::filesystem::path getExecutableDirectory() {
     std::wstring buffer(MAX_PATH, L'\0');
     DWORD len = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
     while (len == buffer.size()) {
@@ -80,76 +68,141 @@ std::wstring getExecutableDirectory() {
         len = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
     }
     buffer.resize(len);
-    return std::filesystem::path(buffer).parent_path().wstring();
-}
-
-std::wstring resolveDataPath(const wchar_t* folder, const wchar_t* fileName) {
-    namespace fs = std::filesystem;
-
-    // Check working directory first so edited shaders/images reload immediately.
-    const fs::path cwdPath = fs::current_path() / folder / fileName;
-    if (fs::exists(cwdPath)) {
-        return cwdPath.wstring();
-    }
-
-    // Fallback to the copies next to the executable.
-    const fs::path exePath = fs::path(getExecutableDirectory()) / folder / fileName;
-    return exePath.wstring();
-}
-
-std::wstring resolveShaderPath(const wchar_t* fileName) {
-    return resolveDataPath(L"shaders", fileName);
+    return std::filesystem::path(buffer).parent_path();
 }
 
 void updateWindowTitle(HWND hwnd, const AppState& state) {
-    std::wstring title = L"Desktop Engine — ";
-    title += kShaderPresets[state.currentPreset].displayName;
+    std::wstring title = L"Desktop Engine";
+    if (state.currentScene < state.scenes.size()) {
+        title += L" — ";
+        title += state.scenes[state.currentScene].name;
+    }
     if (state.isPaused) {
         title += L" (Duraklatıldı)";
     }
     SetWindowTextW(hwnd, title.c_str());
 }
 
-bool applyShaderPreset(HWND hwnd, AppState& state, std::size_t presetIndex) {
-    if (!state.renderer || presetIndex >= kShaderPresets.size()) {
+bool applyScene(HWND hwnd, AppState& state, std::size_t sceneIndex, bool preserveControllerState = false) {
+    if (!state.renderer || sceneIndex >= state.scenes.size()) {
         return false;
     }
 
-    const auto& preset = kShaderPresets[presetIndex];
+    const auto& scene = state.scenes[sceneIndex];
+
+    // Load shader first? No — load textures cleanly so shader gets fresh SRVs on next draw.
     state.renderer->clearImage();
-    if (preset.imageFile && !state.renderer->loadImage(resolveDataPath(L"assets", preset.imageFile), 0)) {
-        return false;
-    }
-    if (preset.effectFile && !state.renderer->loadImage(resolveDataPath(L"assets", preset.effectFile), 1)) {
-        return false;
-    }
-
-    const std::wstring path = resolveShaderPath(preset.fileName);
-    if (state.renderer->loadShader(path)) {
-        state.currentPreset = presetIndex;
-        if (presetIndex == kCozyCabinPresetIndex && state.cabinController) {
-            state.cabinController->invalidateGpuResources();
-        } else {
-            state.renderer->clearDynamicMask();
-            state.renderer->resetInteractiveUniforms();
+    for (UINT slot = 0; slot < graphics::Renderer::kImageSlots; ++slot) {
+        const auto& texPath = scene.texturePaths[slot];
+        if (texPath.empty()) {
+            continue;
         }
-        updateWindowTitle(hwnd, state);
-        std::wcout << L"[Shader] Loaded: " << preset.displayName
-                   << L" (" << path << L")\n";
-        return true;
+        if (!std::filesystem::exists(texPath)) {
+            if (scene.textureOptional[slot]) {
+                continue;
+            }
+            std::wcerr << L"[Scene] Missing required texture" << slot << L": "
+                       << texPath.wstring() << L"\n";
+            return false;
+        }
+        if (!state.renderer->loadImage(texPath.wstring(), slot)) {
+            if (!scene.textureOptional[slot]) {
+                return false;
+            }
+        }
     }
 
-    return false;
+    if (!state.renderer->loadShader(scene.shaderPath.wstring())) {
+        return false;
+    }
+
+    state.currentScene = sceneIndex;
+
+    const bool sameController = preserveControllerState
+                             && state.activeController
+                             && state.activeControllerId == scene.controllerId;
+
+    if (scene.controllerId.empty()) {
+        state.activeController.reset();
+        state.activeControllerId.clear();
+        state.renderer->clearDynamicMask();
+        state.renderer->resetInteractiveUniforms();
+    } else if (sameController) {
+        state.activeController->invalidateGpuResources();
+    } else {
+        state.renderer->clearDynamicMask();
+        state.renderer->resetInteractiveUniforms();
+        state.activeControllerId = scene.controllerId;
+        state.activeController = state.registry ? state.registry->create(scene.controllerId) : nullptr;
+        if (state.activeController) {
+            state.activeController->reset(state.renderer->getImageAspect(0));
+            state.activeController->invalidateGpuResources();
+        }
+    }
+
+    updateWindowTitle(hwnd, state);
+    std::wcout << L"[Scene] Loaded: " << scene.name
+               << L" (" << scene.shaderPath.wstring() << L")\n";
+    return true;
+}
+
+void reloadSceneCatalog(HWND hwnd, AppState& state, const std::string& preferredSceneId = {}) {
+    const std::string previousId = (!preferredSceneId.empty())
+        ? preferredSceneId
+        : (state.currentScene < state.scenes.size() ? state.scenes[state.currentScene].id : std::string{});
+
+    state.scenes = engine::discoverScenes(std::filesystem::current_path(), getExecutableDirectory());
+
+    std::cout << "[Scenes] Discovered " << state.scenes.size() << " scene(s) from scenes/:\n";
+    for (std::size_t i = 0; i < state.scenes.size(); ++i) {
+        std::wcout << L"  [" << i << L"] " << state.scenes[i].name;
+        if (!state.scenes[i].category.empty()) {
+            std::wcout << L" (" << state.scenes[i].category << L")";
+        }
+        std::wcout << L"\n";
+    }
+
+    if (state.scenes.empty()) {
+        return;
+    }
+
+    // Try preferred/previous scene first, then manifest marked default=true, then first working scene.
+    std::size_t chosen = 0;
+    bool foundPreferred = false;
+    if (!previousId.empty()) {
+        for (std::size_t i = 0; i < state.scenes.size(); ++i) {
+            if (state.scenes[i].id == previousId) {
+                chosen = i;
+                foundPreferred = true;
+                break;
+            }
+        }
+    }
+    if (!foundPreferred) {
+        for (std::size_t i = 0; i < state.scenes.size(); ++i) {
+            if (state.scenes[i].isDefault) {
+                chosen = i;
+                break;
+            }
+        }
+    }
+
+    if (!applyScene(hwnd, state, chosen, true)) {
+        for (std::size_t i = 0; i < state.scenes.size(); ++i) {
+            if (i != chosen && applyScene(hwnd, state, i, false)) {
+                break;
+            }
+        }
+    }
 }
 
 void toggleDesktopMode(HWND hwnd, AppState& state) {
     if (!state.desktop.attached) {
         if (platform::attachToDesktop(reinterpret_cast<std::uintptr_t>(hwnd), state.desktop)) {
             state.isMinimized = false;
-            // Re-bind the D3D11 swap chain cleanly to the newly parented/layered desktop surface.
             if (state.renderer) {
                 if (state.renderer->initialize(hwnd)) {
-                    applyShaderPreset(hwnd, state, state.currentPreset);
+                    applyScene(hwnd, state, state.currentScene, true);
                 } else if (state.desktop.targetWidth > 0 && state.desktop.targetHeight > 0) {
                     state.renderer->resize(
                         static_cast<UINT>(state.desktop.targetWidth),
@@ -173,7 +226,7 @@ void toggleDesktopMode(HWND hwnd, AppState& state) {
         );
         state.isAutoPaused = false;
         if (state.renderer && state.renderer->initialize(hwnd)) {
-            applyShaderPreset(hwnd, state, state.currentPreset);
+            applyScene(hwnd, state, state.currentScene, true);
         }
         updateWindowTitle(hwnd, state);
     }
@@ -257,9 +310,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 
 int main(int argc, char* argv[]) {
     bool startOnDesktop = false;
+    std::string requestedSceneId;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--desktop") == 0) {
             startOnDesktop = true;
+        } else if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) {
+            requestedSceneId = argv[++i];
         }
     }
 
@@ -297,7 +353,7 @@ int main(int argc, char* argv[]) {
     printHex("DefView Parent", info.defViewParent);
     printHex("Sibling WorkerW", info.siblingWorkerW);
     printHex("Child WorkerW", info.childWorkerW);
-    std::cout << "\n[Bilgi] Sag alttaki ^ Sistem Tepsisi (Tray) ikonundan masaustune uygulayabilir ve yonetebilirsin.\n\n";
+    std::cout << "\n[Bilgi] Sag alttaki ^ Sistem Tepsisi (Tray) ikonundan masaustune uygulayabilir ve sahneleri yonetebilirsin.\n\n";
 
     HINSTANCE hInstance = GetModuleHandleW(nullptr);
 
@@ -315,11 +371,12 @@ int main(int argc, char* argv[]) {
     }
 
     graphics::Renderer renderer;
-    scenes::CozyCabinController cabinController;
+    engine::SceneRegistry registry;
     platform::DesktopInput desktopInput;
+
     AppState appState{};
     appState.renderer = &renderer;
-    appState.cabinController = &cabinController;
+    appState.registry = &registry;
 
     HWND hwnd = CreateWindowExW(
         0,
@@ -355,21 +412,19 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // Start with the cabin image; fall back to the procedural scenes if it is missing.
-    if (!applyShaderPreset(hwnd, appState, 4) && !applyShaderPreset(hwnd, appState, 0)) {
-        if (!applyShaderPreset(hwnd, appState, 1)) {
-            MessageBoxW(
-                hwnd,
-                L"Başlangıç shader dosyası yüklenemedi!",
-                L"Desktop Engine",
-                MB_OK | MB_ICONWARNING
-            );
-        }
+    reloadSceneCatalog(hwnd, appState, requestedSceneId);
+    if (appState.scenes.empty()) {
+        MessageBoxW(
+            hwnd,
+            L"scenes/ klasöründe yüklenecek sahne (.ini) bulunamadı!",
+            L"Desktop Engine",
+            MB_OK | MB_ICONWARNING
+        );
     }
 
     platform::TrayIcon trayIcon;
     trayIcon.create(
-        [&](platform::TrayCommand cmd) {
+        [&](platform::TrayCommand cmd, std::size_t index) {
             switch (cmd) {
                 case platform::TrayCommand::ToggleDesktop:
                     toggleDesktopMode(hwnd, appState);
@@ -395,23 +450,14 @@ int main(int argc, char* argv[]) {
                     std::cout << "[Etkilesim] "
                               << (appState.interactiveEnabled ? "Acildi." : "Kapatildi.") << '\n';
                     break;
-                case platform::TrayCommand::SelectPreset0:
-                    applyShaderPreset(hwnd, appState, 0);
+                case platform::TrayCommand::SelectScene:
+                    applyScene(hwnd, appState, index, false);
                     break;
-                case platform::TrayCommand::SelectPreset1:
-                    applyShaderPreset(hwnd, appState, 1);
+                case platform::TrayCommand::ReloadScene:
+                    applyScene(hwnd, appState, appState.currentScene, true);
                     break;
-                case platform::TrayCommand::SelectPreset2:
-                    applyShaderPreset(hwnd, appState, 2);
-                    break;
-                case platform::TrayCommand::SelectPreset4:
-                    applyShaderPreset(hwnd, appState, 4);
-                    break;
-                case platform::TrayCommand::SelectPreset3:
-                    applyShaderPreset(hwnd, appState, 3);
-                    break;
-                case platform::TrayCommand::ReloadShader:
-                    applyShaderPreset(hwnd, appState, appState.currentPreset);
+                case platform::TrayCommand::RescanScenes:
+                    reloadSceneCatalog(hwnd, appState);
                     break;
                 case platform::TrayCommand::Exit:
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -419,14 +465,25 @@ int main(int argc, char* argv[]) {
             }
         },
         [&]() -> platform::TrayMenuState {
-            return {
-                appState.desktop.attached,
-                appState.isPaused,
-                appState.autoPauseEnabled,
-                appState.isAutoPaused,
-                appState.interactiveEnabled,
-                appState.currentPreset
-            };
+            platform::TrayMenuState menuState{};
+            menuState.isAttachedToDesktop = appState.desktop.attached;
+            menuState.isPaused = appState.isPaused;
+            menuState.autoPauseEnabled = appState.autoPauseEnabled;
+            menuState.isAutoPaused = appState.isAutoPaused;
+            menuState.interactiveEnabled = appState.interactiveEnabled;
+            menuState.activeSceneHasInteraction = (appState.activeController != nullptr);
+            menuState.activeScene = appState.currentScene;
+            menuState.scenes.reserve(appState.scenes.size());
+            for (const auto& s : appState.scenes) {
+                std::wstring label = s.name;
+                if (!s.category.empty()) {
+                    label += L"  [";
+                    label += s.category;
+                    label += L"]";
+                }
+                menuState.scenes.push_back({ std::move(label) });
+            }
+            return menuState;
         }
     );
 
@@ -499,8 +556,8 @@ int main(int argc, char* argv[]) {
             renderer.setMousePosition(inputState.normX, 1.0f - inputState.normY);
         }
 
-        if (appState.currentPreset == kCozyCabinPresetIndex) {
-            cabinController.update(dt, appState.interactiveEnabled, inputState, renderer);
+        if (appState.activeController) {
+            appState.activeController->update(dt, appState.interactiveEnabled, inputState, renderer);
         }
 
         renderer.render(elapsedSeconds, dt);
@@ -514,6 +571,7 @@ int main(int argc, char* argv[]) {
         );
     }
 
+    appState.activeController.reset();
     trayIcon.destroy();
     renderer.shutdown();
     g_mainWindow.store(nullptr);

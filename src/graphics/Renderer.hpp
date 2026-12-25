@@ -28,8 +28,8 @@ public:
 
     bool initialize(HWND windowHandle);
     bool loadShader(const std::wstring& shaderPath);
-    // Optional images, bound to the pixel shader as t0, t1 with a trilinear sampler at s0.
-    static constexpr UINT kImageSlots = 2;
+    // Optional images: slot 0 -> t0, slot 1 -> t1, slot 2 -> t3 (t2 is reserved for dynamic mask).
+    static constexpr UINT kImageSlots = 3;
     bool loadImage(const std::wstring& imagePath, UINT slot = 0);
     void clearImage();
 
@@ -62,7 +62,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constantBuffer;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> imageViews[kImageSlots];
-    float imageAspects[kImageSlots] = { 1.6f, 1.6f };
+    float imageAspects[kImageSlots] = { 1.6f, 1.6f, 1.6f };
     Microsoft::WRL::ComPtr<ID3D11Texture2D> dynamicMaskTexture;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> dynamicMaskView;
     UINT dynamicMaskWidth = 0;
