@@ -5,8 +5,10 @@
 #include "platform/DesktopHost.hpp"
 #include "platform/DesktopInput.hpp"
 #include "platform/TrayIcon.hpp"
+#include "resource.h"
 
 #include <windows.h>
+#include <dwmapi.h>
 #include <windowsx.h>
 
 #include <atomic>
@@ -71,8 +73,31 @@ std::filesystem::path getExecutableDirectory() {
     return std::filesystem::path(buffer).parent_path();
 }
 
+void applyDarkWindowChrome(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return;
+    }
+
+    const BOOL darkMode = TRUE;
+    // Attribute 20 on Win10 2004+ / Win11; fallback to 19 on older Win10 builds.
+    if (FAILED(DwmSetWindowAttribute(hwnd, 20, &darkMode, sizeof(darkMode)))) {
+        DwmSetWindowAttribute(hwnd, 19, &darkMode, sizeof(darkMode));
+    }
+
+    // Win11 custom caption, text, border colors & rounded corners (safely ignored on Win10).
+    const COLORREF captionColor = RGB(11, 16, 28);
+    const COLORREF textColor    = RGB(228, 236, 248);
+    const COLORREF borderColor  = RGB(30, 44, 70);
+    const DWORD cornerPref      = 2; // DWMWCP_ROUND
+
+    DwmSetWindowAttribute(hwnd, 35, &captionColor, sizeof(captionColor));
+    DwmSetWindowAttribute(hwnd, 36, &textColor, sizeof(textColor));
+    DwmSetWindowAttribute(hwnd, 34, &borderColor, sizeof(borderColor));
+    DwmSetWindowAttribute(hwnd, 33, &cornerPref, sizeof(cornerPref));
+}
+
 void updateWindowTitle(HWND hwnd, const AppState& state) {
-    std::wstring title = L"Desktop Engine";
+    std::wstring title = L"Background Engine";
     if (state.currentScene < state.scenes.size()) {
         title += L" — ";
         title += state.scenes[state.currentScene].name;
@@ -214,7 +239,7 @@ void toggleDesktopMode(HWND hwnd, AppState& state) {
             MessageBoxW(
                 hwnd,
                 L"Masaüstü duvar kağıdı katmanı doğrulanamadı; güvenli modda pencere olarak devam ediliyor.",
-                L"Desktop Engine",
+                L"Background Engine",
                 MB_OK | MB_ICONWARNING
             );
         }
@@ -225,6 +250,7 @@ void toggleDesktopMode(HWND hwnd, AppState& state) {
             true
         );
         state.isAutoPaused = false;
+        applyDarkWindowChrome(hwnd);
         if (state.renderer && state.renderer->initialize(hwnd)) {
             applyScene(hwnd, state, state.currentScene, true);
         }
@@ -321,13 +347,13 @@ int main(int argc, char* argv[]) {
 
     platform::setProcDpi();
 
-    platform::SingleInstanceGuard singleInstance(L"Local\\DesktopEngine_SingleInstance_Mutex");
+    platform::SingleInstanceGuard singleInstance(L"Local\\BackgroundEngine_SingleInstance_Mutex");
     if (!singleInstance.isPrimaryInstance()) {
-        std::cout << "[DesktopEngine] Uygulama zaten arka planda calisiyor.\n";
+        std::cout << "[BackgroundEngine] Uygulama zaten arka planda calisiyor.\n";
         MessageBoxW(
             nullptr,
-            L"Desktop Engine zaten çalışıyor.\nSağ alttaki ^ Sistem Tepsisi ikonundan yönetebilirsin.",
-            L"Desktop Engine",
+            L"Background Engine zaten çalışıyor.\nSağ alttaki ^ Sistem Tepsisi ikonundan yönetebilirsin.",
+            L"Background Engine",
             MB_OK | MB_ICONINFORMATION
         );
         return 0;
@@ -362,9 +388,25 @@ int main(int argc, char* argv[]) {
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = WindowProc;
     wc.hInstance = hInstance;
+    wc.hIcon = static_cast<HICON>(LoadImageW(
+        hInstance,
+        MAKEINTRESOURCEW(IDI_APP_ICON),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON),
+        GetSystemMetrics(SM_CYICON),
+        LR_DEFAULTCOLOR
+    ));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(
+        hInstance,
+        MAKEINTRESOURCEW(IDI_APP_ICON),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR
+    ));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;
-    wc.lpszClassName = L"DesktopEngineWindow";
+    wc.lpszClassName = L"BackgroundEngineWindow";
 
     if (!RegisterClassExW(&wc)) {
         return 1;
@@ -381,7 +423,7 @@ int main(int argc, char* argv[]) {
     HWND hwnd = CreateWindowExW(
         0,
         wc.lpszClassName,
-        L"Desktop Engine",
+        L"Background Engine",
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -397,6 +439,8 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    applyDarkWindowChrome(hwnd);
+
     appState.hwnd = hwnd;
     g_mainWindow.store(hwnd);
     SetConsoleCtrlHandler(consoleCtrlHandler, TRUE);
@@ -405,7 +449,7 @@ int main(int argc, char* argv[]) {
         MessageBoxW(
             hwnd,
             L"Direct3D 11 başlatılamadı!",
-            L"Desktop Engine",
+            L"Background Engine",
             MB_OK | MB_ICONERROR
         );
         DestroyWindow(hwnd);
@@ -417,7 +461,7 @@ int main(int argc, char* argv[]) {
         MessageBoxW(
             hwnd,
             L"scenes/ klasöründe yüklenecek sahne (.ini) bulunamadı!",
-            L"Desktop Engine",
+            L"Background Engine",
             MB_OK | MB_ICONWARNING
         );
     }

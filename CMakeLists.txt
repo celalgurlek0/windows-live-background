@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(DesktopEngine LANGUAGES CXX)
+project(BackgroundEngine LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_executable(desktop_engine
+add_executable(background_engine
     src/main.cpp
     src/engine/ISceneController.hpp
     src/engine/SceneManifest.hpp
@@ -20,19 +20,20 @@ add_executable(desktop_engine
     src/platform/TrayIcon.cpp
     src/graphics/Renderer.hpp
     src/graphics/Renderer.cpp
+    resources/app.rc
 )
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/src/scenes/CozyCabinController.cpp")
-    target_sources(desktop_engine PRIVATE
+    target_sources(background_engine PRIVATE
         src/scenes/CozyCabinController.hpp
         src/scenes/CozyCabinController.cpp
     )
-    target_compile_definitions(desktop_engine PRIVATE DESKTOP_ENGINE_HAS_COZY_CABIN)
+    target_compile_definitions(background_engine PRIVATE DESKTOP_ENGINE_HAS_COZY_CABIN)
 endif()
 
-target_include_directories(desktop_engine PRIVATE src)
+target_include_directories(background_engine PRIVATE src resources)
 
-target_compile_definitions(desktop_engine PRIVATE
+target_compile_definitions(background_engine PRIVATE
     UNICODE
     _UNICODE
     NOMINMAX
@@ -41,10 +42,10 @@ target_compile_definitions(desktop_engine PRIVATE
 )
 
 if(MSVC)
-    target_compile_options(desktop_engine PRIVATE /utf-8 /W4)
+    target_compile_options(background_engine PRIVATE /utf-8 /W4)
 endif()
 
-target_link_libraries(desktop_engine PRIVATE
+target_link_libraries(background_engine PRIVATE
     user32
     gdi32
     shell32
@@ -56,10 +57,10 @@ target_link_libraries(desktop_engine PRIVATE
     ole32
 )
 
-add_custom_command(TARGET desktop_engine POST_BUILD
+add_custom_command(TARGET background_engine POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/shaders"
-        "$<TARGET_FILE_DIR:desktop_engine>/shaders"
+        "$<TARGET_FILE_DIR:background_engine>/shaders"
     COMMENT "Copying HLSL shaders to output directory"
 )
 
@@ -75,20 +76,20 @@ endif()
 
 # Optional background images used by image presets (e.g. assets/cozy_cabin.png).
 if(EXISTS "${CMAKE_SOURCE_DIR}/assets")
-    add_custom_command(TARGET desktop_engine POST_BUILD
+    add_custom_command(TARGET background_engine POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_SOURCE_DIR}/assets"
-            "$<TARGET_FILE_DIR:desktop_engine>/assets"
+            "$<TARGET_FILE_DIR:background_engine>/assets"
         COMMENT "Copying image assets to output directory"
     )
 endif()
 
 # Data-driven scene manifests discovered at runtime (scenes/*.ini and scenes/*/scene.ini).
 if(EXISTS "${CMAKE_SOURCE_DIR}/scenes")
-    add_custom_command(TARGET desktop_engine POST_BUILD
+    add_custom_command(TARGET background_engine POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_SOURCE_DIR}/scenes"
-            "$<TARGET_FILE_DIR:desktop_engine>/scenes"
+            "$<TARGET_FILE_DIR:background_engine>/scenes"
         COMMENT "Copying scene manifests to output directory"
     )
 endif()

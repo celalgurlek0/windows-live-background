@@ -1,4 +1,4 @@
-# Windows Live Background (DesktopEngine)
+# Windows Live Background (Background Engine)
 
 A lightweight, **100% offline** C++20 and Direct3D 11 live wallpaper & interactive desktop scene engine for Windows 10 and Windows 11 (including **Windows 11 24H2+ Raised Desktop**).
 
@@ -28,9 +28,9 @@ Three procedural HLSL example scenes ship with the repository and run immediatel
 
 ## Quick Start (No Compiler Needed)
 
-1. Download the latest **`DesktopEngine-v1.0.0-win64.zip`** from the [GitHub Releases](https://github.com/celalgurlek0/windows-live-background/releases/latest) page.
+1. Download the latest **`BackgroundEngine-v1.0.0-win64.zip`** from the [GitHub Releases](https://github.com/celalgurlek0/windows-live-background/releases/latest) page.
 2. Extract the ZIP archive anywhere on your PC.
-3. Run **`desktop_engine.exe`** (standalone static build — no Visual C++ runtime or extra DLLs required).
+3. Run **`background_engine.exe`** (standalone static build — no Visual C++ runtime or extra DLLs required).
 4. Click the **System Tray icon** (`^` in the taskbar) to apply it to your desktop, switch scenes, or toggle Auto-Pause / Interactive Mode.
 
 ---
@@ -50,7 +50,7 @@ cmake --build build --config Release --parallel
 
 ### Run
 ```powershell
-.\build\Release\desktop_engine.exe
+.\build\Release\background_engine.exe
 ```
 
 Optional CLI flags:
@@ -95,7 +95,7 @@ texture2=assets/depth.png
 texture2_optional=true
 ```
 
-When an `assets/` directory exists in the repository root, CMake automatically copies it next to `desktop_engine.exe` on build.
+When an `assets/` directory exists in the repository root, CMake automatically copies it next to `background_engine.exe` on build.
 
 ### 3. Custom Interactive Scenes / Mini-Games (Optional C++)
 To add interactive logic or physics behind desktop icons:
@@ -109,6 +109,7 @@ To add interactive logic or physics behind desktop icons:
 
 ```text
 CMakeLists.txt
+resources/               # App icon (.ico) and Win32 version resource (.rc)
 scenes/                  # Scene manifests (*.ini) discovered at runtime
 shaders/                 # Real-time HLSL shaders (vs_5_0 / ps_5_0)
 assets/                  # (Optional, local/gitignored) PNG textures, FX & depth maps

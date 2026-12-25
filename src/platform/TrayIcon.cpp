@@ -3,6 +3,7 @@
 #endif
 
 #include "platform/TrayIcon.hpp"
+#include "resource.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -29,7 +30,7 @@ constexpr UINT kCmdExit = 1099;
 constexpr UINT kCmdSceneBase = 2000;
 constexpr UINT kCmdSceneMax = 2500;
 
-constexpr const wchar_t* kTrayClassName = L"DesktopEngineTrayOwner";
+constexpr const wchar_t* kTrayClassName = L"BackgroundEngineTrayOwner";
 
 // Generates a crisp 32x32 aurora-colored circular icon in memory (no external .ico file needed).
 HICON createAuroraIcon() {
@@ -130,7 +131,7 @@ struct TrayIcon::Impl {
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = kWmTrayIcon;
         nid.hIcon = customIcon ? customIcon : LoadIconW(nullptr, IDI_APPLICATION);
-        lstrcpynW(nid.szTip, L"Desktop Engine (Canlı Duvar Kağıdı)", ARRAYSIZE(nid.szTip));
+        lstrcpynW(nid.szTip, L"Background Engine (Canlı Duvar Kağıdı)", ARRAYSIZE(nid.szTip));
 
         iconAdded = (Shell_NotifyIconW(NIM_ADD, &nid) == TRUE);
         return iconAdded;
@@ -301,9 +302,18 @@ bool TrayIcon::create(CommandCallback onCommand, StateProvider getState) {
     impl->onCommand = std::move(onCommand);
     impl->getState = std::move(getState);
     impl->taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
-    impl->customIcon = createAuroraIcon();
-
     HINSTANCE hInstance = GetModuleHandleW(nullptr);
+    impl->customIcon = static_cast<HICON>(LoadImageW(
+        hInstance,
+        MAKEINTRESOURCEW(IDI_APP_ICON),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR
+    ));
+    if (!impl->customIcon) {
+        impl->customIcon = createAuroraIcon();
+    }
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(WNDCLASSEXW);
@@ -315,7 +325,7 @@ bool TrayIcon::create(CommandCallback onCommand, StateProvider getState) {
     impl->ownerHwnd = CreateWindowExW(
         0,
         kTrayClassName,
-        L"DesktopEngineTray",
+        L"BackgroundEngineTray",
         WS_POPUP,
         0,
         0,
