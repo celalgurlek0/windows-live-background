@@ -26,7 +26,16 @@ Three procedural HLSL example scenes ship with the repository and run immediatel
 
 ---
 
-## Building & Running
+## Quick Start (No Compiler Needed)
+
+1. Download the latest **`DesktopEngine-v1.0.0-win64.zip`** from the [GitHub Releases](https://github.com/celalgurlek0/windows-live-background/releases/latest) page.
+2. Extract the ZIP archive anywhere on your PC.
+3. Run **`desktop_engine.exe`** (standalone static build — no Visual C++ runtime or extra DLLs required).
+4. Click the **System Tray icon** (`^` in the taskbar) to apply it to your desktop, switch scenes, or toggle Auto-Pause / Interactive Mode.
+
+---
+
+## Building from Source
 
 ### Requirements
 - Windows 10 or Windows 11 (x64)
@@ -47,8 +56,6 @@ cmake --build build --config Release --parallel
 Optional CLI flags:
 - `--desktop` — Attach directly to the desktop wallpaper layer on startup.
 - `--scene <id>` — Launch a specific scene by its manifest `id` (e.g. `--scene nebula`).
-
-Right-click (or click) the **System Tray icon** (`^` in the taskbar) to attach/detach the wallpaper, switch scenes, reload shaders, or toggle Auto-Pause / Interactive Mode.
 
 ---
 
