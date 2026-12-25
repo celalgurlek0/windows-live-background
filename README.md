@@ -34,6 +34,9 @@ Three procedural HLSL example scenes ship with the repository and run immediatel
 4. **Right-click anywhere inside the preview window** — or click the **System Tray icon** (`^` in the bottom-right corner of the Windows taskbar) — to apply it to your desktop, switch scenes, or toggle Auto-Pause / Interactive Mode.
    - Once applied to the desktop, all controls remain accessible anytime from the **System Tray icon (`^`)**.
 
+> [!NOTE]
+> Because this is a free open-source project without a paid Windows code-signing certificate, **Windows SmartScreen** may show an *"Unknown publisher"* warning on first launch (**More info → Run anyway**). If you prefer, you can inspect the full source code and build `background_engine.exe` yourself using the instructions below.
+
 ---
 
 ## Building from Source
