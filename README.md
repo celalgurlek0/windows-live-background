@@ -1,4 +1,4 @@
-# Windows Live Background (Background Engine)
+# Windows Live Background
 
 A lightweight, **100% offline** C++20 and Direct3D 11 live wallpaper & interactive desktop scene engine for Windows 10 and Windows 11 (including **Windows 11 24H2+ Raised Desktop**).
 
